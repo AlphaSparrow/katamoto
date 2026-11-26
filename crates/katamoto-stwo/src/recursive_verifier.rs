@@ -681,6 +681,7 @@ impl RecursiveDisputeCompiler {
     }
 
     /// Compiles a Statement Tamper Dispute Game into a TapTree
+    #[allow(clippy::too_many_arguments)]
     pub fn compile_statement_tamper_dispute(
         operator_pubkey: [u8; 32],
         challenger_pubkey: [u8; 32],

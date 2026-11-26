@@ -59,11 +59,11 @@ impl U256 {
         let bit_shift = shift % 64;
         let mut out = [0u64; 4];
 
-        for i in 0..4 {
+        for (i, out_word) in out.iter_mut().enumerate() {
             if i + word_shift < 4 {
-                out[i] = self.0[i + word_shift] >> bit_shift;
+                *out_word = self.0[i + word_shift] >> bit_shift;
                 if bit_shift > 0 && i + word_shift + 1 < 4 {
-                    out[i] |= self.0[i + word_shift + 1] << (64 - bit_shift);
+                    *out_word |= self.0[i + word_shift + 1] << (64 - bit_shift);
                 }
             }
         }
@@ -109,9 +109,9 @@ impl U256 {
     pub fn mul_u32_div_u32(&self, mul: u32, div: u32) -> Self {
         let mut carry = 0u128;
         let mut limbs = [0u64; 5];
-        for i in 0..4 {
+        for (i, limb) in limbs[..4].iter_mut().enumerate() {
             let cur = (self.0[i] as u128) * (mul as u128) + carry;
-            limbs[i] = cur as u64;
+            *limb = cur as u64;
             carry = cur >> 64;
         }
         limbs[4] = carry as u64;
@@ -133,7 +133,7 @@ pub struct DifficultyRetargeter;
 impl DifficultyRetargeter {
     /// Clamps actual timespan between T/4 and 4T
     pub fn clamp_timespan(actual_timespan: u32) -> u32 {
-        actual_timespan.max(MIN_TIMESPAN).min(MAX_TIMESPAN)
+        actual_timespan.clamp(MIN_TIMESPAN, MAX_TIMESPAN)
     }
 
     /// Computes the new nBits target following the 2016-block epoch boundary

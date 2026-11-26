@@ -227,6 +227,7 @@ impl CircleFriScript {
     ///   1. y-fold of P0
     ///   2. y-fold of P1
     ///   3. x-fold combining the two into pi(x) = 2x^2 - 1
+    ///
     /// Stack layout on entry: `[triple_2 (x-fold), triple_1 (y1), triple_0 (y0)]`
     /// where each triple is `[lhs, t1, t2]` (t2 at stack top)
     pub fn emit_4to1_colinearity_verifier(builder: &mut ScriptBuilder) {
@@ -318,6 +319,7 @@ impl CircleFriScript {
     ///   - 4 y-folds
     ///   - 2 x-folds
     ///   - 1 pi-fold combining down to pi(pi(x))
+    ///
     /// Stack layout: 7 consecutive `[lhs, t1, t2]` triples
     pub fn emit_8to1_colinearity_verifier(builder: &mut ScriptBuilder) {
         for _ in 0..7 {
@@ -345,6 +347,7 @@ impl CircleFriScript {
     ///   - 4 x-folds
     ///   - 2 pi-folds
     ///   - 1 pi^2-fold combining down to pi(pi(pi(x)))
+    ///
     /// Stack layout: 15 consecutive `[lhs, t1, t2]` triples
     pub fn emit_16to1_colinearity_verifier(builder: &mut ScriptBuilder) {
         for _ in 0..15 {

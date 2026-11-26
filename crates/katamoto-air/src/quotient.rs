@@ -16,6 +16,7 @@ pub struct OodQuotientStep {
 }
 
 impl OodQuotientStep {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         z: M31,
         z_init: M31,

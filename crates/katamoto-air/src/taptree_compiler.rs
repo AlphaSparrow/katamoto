@@ -235,6 +235,7 @@ impl CircleStarkTapTreeCompiler {
     }
 
     /// Compiles Circle STARK verifier with optional 4-to-1 skip-layer folding
+    #[allow(clippy::type_complexity)]
     pub fn compile_circle_stark_with_arity(
         trace: &ExecutionTrace,
         num_circle_fri_queries: usize,

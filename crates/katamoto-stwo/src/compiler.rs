@@ -66,6 +66,7 @@ impl StwoTapTreeCompiler {
     }
 
     /// Compiles Stwo Circle STARK proof with configurable folding arity (2-to-1 or 4-to-1 skip-folding)
+    #[allow(clippy::type_complexity)]
     pub fn compile_with_arity(
         proof: &StwoProof,
         trace_columns: &[MixedColumn],

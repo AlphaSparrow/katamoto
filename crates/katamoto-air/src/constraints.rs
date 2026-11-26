@@ -233,6 +233,7 @@ pub struct MultiTableLogUpStep {
 }
 
 impl MultiTableLogUpStep {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         prev_accum: QM31,
         table_1_id: M31,

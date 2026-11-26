@@ -366,6 +366,7 @@ impl VectorizedRangeCheck16Gadget {
     ///   - Checks `0 <= hi_i < 256` and `0 <= lo_i < 256` via `OP_WITHIN`
     ///   - Checks `v_i == lo_i + 256 * hi_i`
     ///   - Checks `len(chunk_i) == 2` via `OP_SIZE`
+    ///
     /// Leaves `chunk_i` on stack.
     ///
     /// After processing all `count` items:

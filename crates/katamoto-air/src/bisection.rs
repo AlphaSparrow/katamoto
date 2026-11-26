@@ -209,6 +209,7 @@ impl BitVm2DisputeGraph {
     }
 
     /// 1. ClaimTx / AssertTx:
+    ///
     /// Commits the operator to the trace root, OOD quotient, and FRI layer roots, locking bond
     pub fn build_assert_tx(
         &self,
@@ -224,6 +225,7 @@ impl BitVm2DisputeGraph {
     }
 
     /// 2. ChallengeTx:
+    ///
     /// Spends the AssertTx covenant into a contested state for a specific leaf/step index
     pub fn build_challenge_tx(
         &self,
@@ -270,6 +272,7 @@ impl BitVm2DisputeGraph {
     }
 
     /// 3. DisproveTx:
+    ///
     /// Executes the fraud proof leaf spend, slashing the malicious operator's bond to challenger
     pub fn build_disprove_tx(
         &self,
@@ -282,6 +285,7 @@ impl BitVm2DisputeGraph {
     }
 
     /// 4. ResolveTx / TimeoutTx:
+    ///
     /// Reclaims operator's bond after dispute timelock expires without a valid disprove spend
     pub fn build_timeout_resolve_tx(
         &self,
