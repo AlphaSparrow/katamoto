@@ -171,6 +171,7 @@ impl ScriptBuilder {
     pub fn op_verify(&mut self) -> &mut Self { self.push_opcode(Opcode::OpVerify) }
     pub fn op_add(&mut self) -> &mut Self { self.push_opcode(Opcode::OpAdd) }
     pub fn op_sub(&mut self) -> &mut Self { self.push_opcode(Opcode::OpSub) }
+    pub fn op_mul(&mut self) -> &mut Self { self.push_opcode(Opcode::OpMul) }
     pub fn op_if(&mut self) -> &mut Self { self.push_opcode(Opcode::OpIf) }
     pub fn op_else(&mut self) -> &mut Self { self.push_opcode(Opcode::OpElse) }
     pub fn op_endif(&mut self) -> &mut Self { self.push_opcode(Opcode::OpEndIf) }

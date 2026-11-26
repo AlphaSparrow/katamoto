@@ -315,6 +315,7 @@ pub struct Vm {
     tx_sequence: Option<u32>,
     watermark_config: StackWatermarkConfig,
     opcode_traces: Vec<OpcodeExecutionTrace>,
+    max_script_num_len: usize,
 }
 
 impl Default for Vm {
@@ -335,6 +336,7 @@ impl Vm {
             tx_sequence: None,
             watermark_config: StackWatermarkConfig::default(),
             opcode_traces: Vec::new(),
+            max_script_num_len: MAX_SCRIPT_NUM_LENGTH,
         }
     }
 
@@ -349,6 +351,7 @@ impl Vm {
             tx_sequence: None,
             watermark_config: config,
             opcode_traces: Vec::new(),
+            max_script_num_len: MAX_SCRIPT_NUM_LENGTH,
         }
     }
 
@@ -384,7 +387,21 @@ impl Vm {
             tx_sequence: None,
             watermark_config: config,
             opcode_traces: Vec::new(),
+            max_script_num_len: MAX_SCRIPT_NUM_LENGTH,
         }
+    }
+
+    /// Enables 64-bit ScriptNum arithmetic (up to 8 bytes), corresponding to
+    /// proposed BIP-arithmetic / OP_MUL / Elements 64-bit Script extensions.
+    pub fn with_64bit_script_num(mut self) -> Self {
+        self.max_script_num_len = 8;
+        self
+    }
+
+    /// Sets explicit maximum byte length for ScriptNum decodes.
+    pub fn with_max_script_num_len(mut self, len: usize) -> Self {
+        self.max_script_num_len = len;
+        self
     }
 
     pub fn stack(&self) -> &[StackItem] {
@@ -488,7 +505,7 @@ impl Vm {
 
     fn pop_num(&mut self) -> Result<i64, VmError> {
         let bytes = self.pop()?;
-        decode_num(&bytes, MAX_SCRIPT_NUM_LENGTH)
+        decode_num(&bytes, self.max_script_num_len)
             .map_err(|e| VmError::ScriptNumError(e.to_string()))
     }
 
@@ -838,6 +855,11 @@ impl Vm {
                     let b = self.pop_num()?;
                     let a = self.pop_num()?;
                     self.push_num(a.saturating_sub(b))?;
+                }
+                Opcode::OpMul => {
+                    let b = self.pop_num()?;
+                    let a = self.pop_num()?;
+                    self.push_num(a.saturating_mul(b))?;
                 }
                 Opcode::Op1Add => {
                     let a = self.pop_num()?;
