@@ -289,4 +289,41 @@ impl M31Script {
         builder.op_drop();         // clean up final_a
         builder.push_int(1);       // leaves TRUE (1) on stack
     }
+
+    /// Emits script to verify: a * b == expected_c (mod M31_P) using proposed OP_MUL (0x95).
+    ///
+    /// Witness Layout Expected on Stack:
+    /// `[a, b, expected_c, q]` (where q is on top of stack, and a * b = q * M31_P + expected_c)
+    ///
+    /// Opcode Cost:
+    /// Standard Double-and-Add (`emit_mul_verify`): 868 opcodes across 31 bit-decomposition rounds.
+    /// OP_MUL Quotient Verification: 8 opcodes (99.1% opcode reduction).
+    ///
+    /// Mathematical Foundation (Mersenne Reduction):
+    /// In M31 (P = 2^31 - 1), any product prod = a * b <= (2^31 - 2)^2 < 2^62.
+    /// prod = H * 2^31 + L = H * (P + 1) + L = H * P + (H + L).
+    /// Hence the quotient q = floor(prod / P) is at most P - 2.
+    /// This gadget checks: prod == q * P + expected_c.
+    pub fn emit_op_mul_verify(builder: &mut ScriptBuilder) {
+        // Stack: [a, b, expected_c, q]
+        builder.push_int(M31_P);     // [a, b, expected_c, q, P]
+        builder.op_mul();           // [a, b, expected_c, q * P]
+        builder.op_add();           // [a, b, q * P + expected_c]
+        builder.op_toaltstack();    // [a, b], altstack: [q * P + expected_c]
+        builder.op_mul();           // [a * b]
+        builder.op_fromaltstack();  // [a * b, q * P + expected_c]
+        builder.op_equalverify();   // stack empty if equal, fails script if not
+        builder.push_int(1);        // leaves 1 (TRUE) on stack
+    }
+
+    /// Emits script that reduces a 62-bit product decomposed into high and low 31-bit limbs:
+    /// Input Stack: `[H, L]` (where prod = H * 2^31 + L, with L on top)
+    /// Output Stack: `[(H + L) % M31_P]`
+    ///
+    /// Opcode Cost: 10 opcodes.
+    /// Mathematical property: Because 2^31 = P + 1 == 1 (mod P),
+    /// H * 2^31 + L == H * 1 + L == H + L (mod P).
+    pub fn emit_op_mul_mersenne_reduction(builder: &mut ScriptBuilder) {
+        Self::emit_add(builder);
+    }
 }

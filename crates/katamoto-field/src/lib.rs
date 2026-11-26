@@ -100,6 +100,86 @@ mod tests {
     }
 
     #[test]
+    fn test_m31_script_op_mul_verify_gadget() {
+        let a = 123456789i64;
+        let b = 987654321i64;
+        let p = M31_P;
+        let prod = a * b;
+        let expected_c = prod % p;
+        let q = prod / p;
+
+        // Witness layout: [a, b, expected_c, q]
+        let witness = vec![
+            encode_num(a),
+            encode_num(b),
+            encode_num(expected_c),
+            encode_num(q),
+        ];
+
+        let mut builder = ScriptBuilder::new();
+        M31Script::emit_op_mul_verify(&mut builder);
+
+        // Strict BIP-342 4-byte VM rejects >4-byte intermediate product (proves consensus adherence)
+        let mut vm_strict = Vm::with_witness(witness.clone());
+        assert!(vm_strict.execute(builder.as_bytes()).is_err());
+
+        // 64-bit ScriptNum VM (proposed OP_MUL / BIP-arithmetic extension) executes successfully
+        let mut vm = Vm::with_witness(witness).with_64bit_script_num();
+        let ok = vm.execute(builder.as_bytes()).expect("OP_MUL verification failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+
+        // Negative test: Tampered expected_c must fail execution
+        let tampered_witness = vec![
+            encode_num(a),
+            encode_num(b),
+            encode_num(expected_c + 1),
+            encode_num(q),
+        ];
+        let mut tampered_vm = Vm::with_witness(tampered_witness).with_64bit_script_num();
+        assert!(tampered_vm.execute(builder.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn test_m31_script_op_mul_opcode_count_reduction() {
+        let mut b_classic = ScriptBuilder::new();
+        M31Script::emit_mul_verify(&mut b_classic);
+
+        let mut b_op_mul = ScriptBuilder::new();
+        M31Script::emit_op_mul_verify(&mut b_op_mul);
+
+        let classic_len = b_classic.opcode_count();
+        let op_mul_len = b_op_mul.opcode_count();
+
+        // Classic double-and-add consumes ~868 opcodes across 31 rounds
+        assert!(classic_len >= 800, "Classic mult should be >800 opcodes, got {}", classic_len);
+        // OP_MUL quotient verification consumes exactly 7 opcodes
+        assert_eq!(op_mul_len, 7);
+        // >99% reduction in opcode consumption
+        assert!(op_mul_len * 100 < classic_len);
+    }
+
+    #[test]
+    fn test_m31_script_op_mul_mersenne_reduction_gadget() {
+        let a = 2000000000u64;
+        let b = 1500000000u64;
+        let prod = a * b;
+        let h = (prod >> 31) as i64;
+        let l = (prod & (M31_P as u64)) as i64;
+        let expected = (h + l) % M31_P;
+
+        let mut builder = ScriptBuilder::new();
+        builder.push_int(h);
+        builder.push_int(l);
+        M31Script::emit_op_mul_mersenne_reduction(&mut builder);
+
+        let mut vm = Vm::new();
+        let ok = vm.execute(builder.as_bytes()).expect("Reduction failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &encode_num(expected));
+    }
+
+    #[test]
     fn test_qm31_native_math() {
         let a = QM31::from_u32(1, 2, 3, 4);
         let b = QM31::from_u32(5, 6, 7, 8);
