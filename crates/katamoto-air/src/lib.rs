@@ -5,7 +5,10 @@ pub mod quotient;
 pub mod taptree_compiler;
 pub mod trace;
 
-pub use bisection::{BisectionState, BitVm2DisputeGraph, DisputeResolutionScript, WotsDisputeResolution};
+pub use bisection::{
+    BisectionState, BitVm2DisputeGraph, BitVm3CutAndChoose, DisputeResolutionScript,
+    WotsDisputeResolution,
+};
 pub use constraints::{
     BoundaryConstraint, FibonacciTransition, LogUpScript, LogUpStep, LogUpTable, MultiTableLogUpStep,
 };
@@ -636,6 +639,53 @@ mod tests {
             builder.opcode_count(),
             vm.stats().max_stack_depth
         );
+    }
+
+    #[test]
+    fn test_bitvm3_cut_and_choose_one_round_slashing() {
+        let op_pk = [0x11u8; 32];
+        let chal_pk = [0x22u8; 32];
+        let checkpoints = vec![[0x01u8; 32], [0x02u8; 32], [0x03u8; 32], [0x04u8; 32]];
+        let bond = 100_000_000u64;
+        let timelock = 144u32;
+
+        let bitvm3 = BitVm3CutAndChoose::new(op_pk, chal_pk, checkpoints, bond, timelock);
+        assert_eq!(bitvm3.transition_count(), 3);
+
+        let funding_outpoint = OutPoint::new([0xaa; 32], 0);
+        let (assert_tx, tree) = bitvm3.build_assert_tx(funding_outpoint);
+
+        // TapTree has 3 fraud leaves (steps 0, 1, 2) + 1 timeout leaf
+        assert_eq!(tree.leaves.len(), 4);
+        assert_eq!(assert_tx.outputs.len(), 1);
+        assert_eq!(assert_tx.outputs[0].value, bond);
+
+        // Simulate operator committing fraud at transition step 1:
+        // Transition 1: prev = 1, curr = 2. Expected next = 3.
+        // Fraudulent claim: 999.
+        let prev = M31::new(1);
+        let curr = M31::new(2);
+        let fraudulent_next = M31::new(999);
+        let chal_sig = [0x33u8; 64];
+
+        let spend = bitvm3.create_slashing_spend(&tree, 1, chal_sig, fraudulent_next, curr, prev);
+        assert_eq!(spend.leaf_name, "bitvm3_fraud_step_1");
+
+        // Verify fraud leaf execution in Tapscript VM
+        let mut vm = Vm::with_witness(spend.witness_items.clone());
+        let ok = vm.execute(&spend.leaf_script).expect("BitVM3 fraud leaf spend failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+
+        // Build 1-round slashing transaction
+        let assert_outpoint = OutPoint::new(assert_tx.txid_bytes(), 0);
+        let chal_dest = [0x99u8; 32];
+        let slash_tx = bitvm3.build_slashing_tx(assert_outpoint.clone(), &spend, &chal_dest);
+
+        assert_eq!(slash_tx.inputs.len(), 1);
+        assert_eq!(slash_tx.outputs.len(), 1);
+        assert_eq!(slash_tx.outputs[0].value, bond);
+        assert_eq!(slash_tx.inputs[0].previous_output, assert_outpoint);
     }
 }
 

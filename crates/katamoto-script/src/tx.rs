@@ -243,6 +243,11 @@ impl Transaction {
         hex::encode(rev)
     }
 
+    /// Computes raw TXID 32-byte hash (internal byte order)
+    pub fn txid_bytes(&self) -> [u8; 32] {
+        double_sha256(&self.serialize_legacy())
+    }
+
     /// Computes WTXID: SHA256(SHA256(serialize)) in display (reverse) order
     pub fn wtxid(&self) -> String {
         let serialized = self.serialize();

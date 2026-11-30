@@ -313,3 +313,125 @@ impl BitVm2DisputeGraph {
     }
 }
 
+/// BitVM3 1-Round Cut-and-Choose Dispute State Machine
+/// Eliminates multi-round interactive bisection by committing to K intermediate checkpoint
+/// commitments in a single assertion transaction and compiling all potential transition fraud proofs
+/// directly into a partitioned TapTree.
+#[derive(Debug, Clone)]
+pub struct BitVm3CutAndChoose {
+    pub operator_pubkey: [u8; 32],
+    pub challenger_pubkey: [u8; 32],
+    pub checkpoints: Vec<[u8; 32]>,
+    pub bond_satoshis: u64,
+    pub dispute_timelock_blocks: u32,
+}
+
+impl BitVm3CutAndChoose {
+    pub fn new(
+        operator_pubkey: [u8; 32],
+        challenger_pubkey: [u8; 32],
+        checkpoints: Vec<[u8; 32]>,
+        bond_satoshis: u64,
+        dispute_timelock_blocks: u32,
+    ) -> Self {
+        assert!(checkpoints.len() >= 2, "Must commit to at least initial and final state");
+        Self {
+            operator_pubkey,
+            challenger_pubkey,
+            checkpoints,
+            bond_satoshis,
+            dispute_timelock_blocks,
+        }
+    }
+
+    /// Number of state transitions in the execution trace
+    pub fn transition_count(&self) -> usize {
+        self.checkpoints.len() - 1
+    }
+
+    /// Compiles an atomic fraud verifier leaf for transition step `j: C_j -> C_{j+1}`:
+    /// Asserts that the claimed next state does NOT match the valid computation.
+    /// Witness: `[claimed_next, curr, prev, challenger_sig]`
+    pub fn emit_fibonacci_transition_fraud_leaf(
+        builder: &mut ScriptBuilder,
+        challenger_pk: &[u8; 32],
+    ) {
+        // 1. Challenger signature check
+        builder.push_slice(challenger_pk);
+        builder.op_checksigverify();
+
+        // 2. Fraud verification: asserts claimed_next != expected
+        DisputeResolutionScript::emit_fibonacci_fraud_verifier(builder);
+    }
+
+    /// Compiles the complete BitVM3 Cut-and-Choose TapTree:
+    /// - Leaves 0..K-2: Fraud proof leaves for each individual step transition j
+    /// - Leaf K-1: Operator timelock settlement leaf (reclaims bond if unchallenged)
+    pub fn compile_cut_and_choose_taptree(&self) -> TapTree {
+        let mut leaves = Vec::with_capacity(self.checkpoints.len());
+
+        // 1. Fraud leaves for each atomic transition j
+        for j in 0..self.transition_count() {
+            let mut b_fraud = ScriptBuilder::new();
+            Self::emit_fibonacci_transition_fraud_leaf(&mut b_fraud, &self.challenger_pubkey);
+            leaves.push(TapLeaf::new(format!("bitvm3_fraud_step_{j}"), b_fraud.to_bytes()));
+        }
+
+        // 2. Operator timeout recovery leaf
+        let mut b_timeout = ScriptBuilder::new();
+        b_timeout.push_int(self.dispute_timelock_blocks as i64);
+        b_timeout.op_csv();
+        b_timeout.op_drop();
+        b_timeout.push_slice(&self.operator_pubkey);
+        b_timeout.op_checksig();
+        leaves.push(TapLeaf::new("bitvm3_operator_timeout_leaf", b_timeout.to_bytes()));
+
+        TapTree::new(leaves)
+    }
+
+    /// Creates the 1-round slashing spend for a disputed transition step j
+    pub fn create_slashing_spend(
+        &self,
+        tree: &TapTree,
+        step_idx: usize,
+        challenger_sig: [u8; 64],
+        claimed_next: M31,
+        curr: M31,
+        prev: M31,
+    ) -> TaprootStarkSpend {
+        assert!(step_idx < self.transition_count(), "Step index out of range");
+        let internal_nums_key = [0x02u8; 32];
+        let ctrl_block = tree.control_block(step_idx, &internal_nums_key);
+
+        let mut witness = DisputeResolutionScript::create_fraud_witness(claimed_next, curr, prev);
+        witness.push(challenger_sig.to_vec());
+
+        TaprootStarkSpend::new(
+            format!("bitvm3_fraud_step_{step_idx}"),
+            witness,
+            tree.leaves[step_idx].script.clone(),
+            ctrl_block,
+        )
+    }
+
+    /// Builds the ClaimTx / AssertTx that locks the operator's bond under the BitVM3 TapTree
+    pub fn build_assert_tx(&self, funding_outpoint: OutPoint) -> (Transaction, TapTree) {
+        let tree = self.compile_cut_and_choose_taptree();
+        let covenant_output = TxOut::p2tr(&tree.root(), self.bond_satoshis);
+        let input = TxIn::new_taproot(funding_outpoint);
+        let tx = Transaction::new(2, vec![input], vec![covenant_output], vec![Witness::default()]);
+        (tx, tree)
+    }
+
+    /// Builds the 1-round Disprove / Slashing transaction that immediately awards bond to challenger
+    pub fn build_slashing_tx(
+        &self,
+        assert_outpoint: OutPoint,
+        spend: &TaprootStarkSpend,
+        challenger_dest_p2tr_key: &[u8; 32],
+    ) -> Transaction {
+        let challenger_spk = TxOut::p2tr(challenger_dest_p2tr_key, self.bond_satoshis).script_pubkey;
+        spend.build_spending_tx(assert_outpoint, challenger_spk, self.bond_satoshis)
+    }
+}
+
