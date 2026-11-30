@@ -6,6 +6,7 @@
 [![Rust](https://img.shields.io/badge/rust-2021-blue?style=flat-square)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![BIP-347](https://img.shields.io/badge/BIP--347-OP__CAT-success?style=flat-square)](https://github.com/bitcoin/bips/pull/1628)
+[![Sponsor](https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ff69b4?style=flat-square&logo=github)](https://github.com/sponsors/AlphaSparrow)
 [![Version](https://img.shields.io/badge/version-v0.2.0-orange?style=flat-square)](https://github.com/AlphaSparrow/katamoto/releases/tag/v0.2.0)
 
 Katamoto is a cryptographic execution engine and Tapscript compiler that compiles Circle STARK (Stwo) zero-knowledge proof verification down to native Bitcoin Script. It supports both **BIP-347 (`OP_CAT`) covenants** on testbeds like Bitcoin Inquisition/Signet and **1-round optimistic dispute state machines (BitVM2 / BitVM3)** on Bitcoin mainnet today.
@@ -166,6 +167,14 @@ curl --user rpcuser:rpcpass --data-binary "$RPC_PAYLOAD" -H 'content-type: text/
 
 * **[`docs/STARK_VERIFICATION_TRADEOFFS.md`](./docs/STARK_VERIFICATION_TRADEOFFS.md)**: Proof-of-work grinding vs query count trade-offs, list-decoding proximity gaps, and L1 fee elasticity models.
 * **[`docs/OP_CAT_AND_OP_MUL_FRONTIER.md`](./docs/OP_CAT_AND_OP_MUL_FRONTIER.md)**: Research treatise on `OP_CAT` lookup multiplication, `OP_MUL` Mersenne reduction, and single-leaf STARK verification.
+
+---
+
+## Sponsoring Katamoto
+
+If you find Katamoto valuable for your research on Bitcoin covenants, STARK verifiers, and zero-knowledge scaling on Bitcoin, consider supporting ongoing independent development:
+
+* **GitHub Sponsors**: [github.com/sponsors/AlphaSparrow](https://github.com/sponsors/AlphaSparrow)
 
 ---
 
