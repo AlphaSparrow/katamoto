@@ -1,3 +1,4 @@
+pub mod bitwise;
 pub mod builder;
 pub mod opcodes;
 pub mod ots;
@@ -5,6 +6,7 @@ pub mod tx;
 pub mod vault;
 pub mod vm;
 
+pub use bitwise::{BitwiseLookupTable, BitwiseScript};
 pub use vault::{PactVault, PactVaultSpends};
 
 pub use builder::{
