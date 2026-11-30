@@ -1,6 +1,7 @@
 pub mod circle;
 pub mod fft;
 pub mod m31;
+pub mod poseidon2;
 pub mod qm31;
 
 pub use circle::{
@@ -9,6 +10,7 @@ pub use circle::{
 };
 pub use fft::{bit_reverse_index, bit_reverse_permute, circle_fft, circle_ifft};
 pub use m31::{M31Script, M31, M31_P};
+pub use poseidon2::{Poseidon2Script, Poseidon2State};
 pub use qm31::{CM31, QM31, QM31Script};
 
 #[cfg(test)]
