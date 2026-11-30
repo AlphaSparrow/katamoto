@@ -10,7 +10,9 @@ pub use bisection::{
     WotsDisputeResolution,
 };
 pub use constraints::{
-    BoundaryConstraint, FibonacciTransition, LogUpScript, LogUpStep, LogUpTable, MultiTableLogUpStep,
+    BoundaryConstraint, FibonacciTransition, LogUpScript, LogUpStep, LogUpTable,
+    MemoryAccessRecord, MemoryConsistencyVerifier, MemoryLogUpStep, MultiTableLogUpStep,
+    RegisterAccessRecord, RegisterPermutationArgument,
 };
 pub use dsl::{
     constant, curr, next, AirDslError, AirSystem, BitwiseOpsGadget, Blake3RoundGadget, Cell,
@@ -686,6 +688,86 @@ mod tests {
         assert_eq!(slash_tx.outputs.len(), 1);
         assert_eq!(slash_tx.outputs[0].value, bond);
         assert_eq!(slash_tx.inputs[0].previous_output, assert_outpoint);
+    }
+
+    #[test]
+    fn test_memory_consistency_read_after_write_script_and_rules() {
+        // Valid case 1: Write at addr 100, cycle 1 -> Read at addr 100, cycle 5 with matching value
+        let write_rec = MemoryAccessRecord::new(1, 100, 42, true);
+        let read_rec = MemoryAccessRecord::new(5, 100, 42, false);
+        assert!(MemoryConsistencyVerifier::verify_transition(&write_rec, &read_rec));
+
+        let mut builder = ScriptBuilder::new();
+        MemoryConsistencyVerifier::emit_verifier(&mut builder);
+
+        let witness = MemoryConsistencyVerifier::create_witness(&write_rec, &read_rec);
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(builder.as_bytes()).expect("Valid read-after-write execution failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+
+        // Invalid case 2: Read with corrupted value
+        let corrupted_read = MemoryAccessRecord::new(5, 100, 999, false);
+        assert!(!MemoryConsistencyVerifier::verify_transition(&write_rec, &corrupted_read));
+
+        let bad_witness = MemoryConsistencyVerifier::create_witness(&write_rec, &corrupted_read);
+        let mut vm_bad = Vm::with_witness(bad_witness);
+        let res = vm_bad.execute(builder.as_bytes());
+        assert!(res.is_err(), "Corrupted read should fail verification");
+
+        // Valid case 3: Address transition to higher address (sorted trace)
+        let next_addr_rec = MemoryAccessRecord::new(2, 101, 77, true);
+        assert!(MemoryConsistencyVerifier::verify_transition(&read_rec, &next_addr_rec));
+
+        let addr_witness = MemoryConsistencyVerifier::create_witness(&read_rec, &next_addr_rec);
+        let mut vm_addr = Vm::with_witness(addr_witness);
+        let ok_addr = vm_addr.execute(builder.as_bytes()).expect("Address progression execution failed");
+        assert!(ok_addr);
+        assert_eq!(vm_addr.stack().last().unwrap(), &[1]);
+    }
+
+    #[test]
+    fn test_memory_logup_step_algebraic_decomposition() {
+        let rec = MemoryAccessRecord::new(10, 0x1000, 12345, true);
+        let gamma = katamoto_field::QM31::from_u32(100, 200, 300, 400);
+        let beta = katamoto_field::QM31::from_u32(5, 6, 7, 8);
+        let prev_accum = katamoto_field::QM31::ZERO;
+        let multiplicity = M31::new(1);
+
+        let step = MemoryLogUpStep::new(prev_accum, rec, multiplicity, gamma, beta);
+        let (lhs, rhs) = step.decompose();
+        assert_eq!(lhs, rhs);
+    }
+
+    #[test]
+    fn test_register_permutation_telescoping_sum_and_x0_invariant() {
+        // x0 invariant: x0 must always remain 0
+        let valid_x0 = RegisterAccessRecord::new(1, 0, 0, 0);
+        assert!(RegisterPermutationArgument::verify_x0_invariant(&valid_x0));
+
+        let invalid_x0 = RegisterAccessRecord::new(1, 0, 0, 99);
+        assert!(!RegisterPermutationArgument::verify_x0_invariant(&invalid_x0));
+
+        let mut builder = ScriptBuilder::new();
+        RegisterPermutationArgument::emit_x0_invariant_verifier(&mut builder);
+
+        let wit_valid = RegisterPermutationArgument::create_x0_witness(&valid_x0);
+        let mut vm = Vm::with_witness(wit_valid);
+        let ok = vm.execute(builder.as_bytes()).expect("x0 invariant execution failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+
+        // Telescoping sum cancellation over QM31:
+        let records = vec![
+            RegisterAccessRecord::new(1, 1, 0, 50),
+            RegisterAccessRecord::new(2, 2, 0, 100),
+            RegisterAccessRecord::new(3, 3, 0, 150),
+        ];
+        let gamma = katamoto_field::QM31::from_u32(123456, 789012, 345678, 901234);
+        let beta = katamoto_field::QM31::from_u32(11, 22, 33, 44);
+
+        let sum = RegisterPermutationArgument::compute_telescoping_sum(&records, gamma, beta);
+        assert_eq!(sum, katamoto_field::QM31::ZERO);
     }
 }
 

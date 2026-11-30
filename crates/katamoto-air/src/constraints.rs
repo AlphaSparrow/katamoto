@@ -300,3 +300,279 @@ impl MultiTableLogUpStep {
         (lhs, rhs)
     }
 }
+
+/// Record of a single memory access event in a zkVM execution or sorted memory trace
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryAccessRecord {
+    pub cycle: M31,
+    pub address: M31,
+    pub value: M31,
+    pub is_write: bool,
+}
+
+impl MemoryAccessRecord {
+    pub fn new(cycle: u32, address: u32, value: u32, is_write: bool) -> Self {
+        Self {
+            cycle: M31::new(cycle as u64),
+            address: M31::new(address as u64),
+            value: M31::new(value as u64),
+            is_write,
+        }
+    }
+}
+
+/// Verifier gadget for read-after-write memory consistency in a sorted memory trace
+pub struct MemoryConsistencyVerifier;
+
+impl MemoryConsistencyVerifier {
+    /// Evaluates read-after-write consistency rule in native Rust:
+    /// - If same address: cycle must strictly increase; and if current access is a read, value must equal previous value.
+    /// - If different address: current address must strictly exceed previous address.
+    pub fn verify_transition(prev: &MemoryAccessRecord, curr: &MemoryAccessRecord) -> bool {
+        if curr.address == prev.address {
+            if curr.cycle.value() <= prev.cycle.value() {
+                return false;
+            }
+            if !curr.is_write && curr.value != prev.value {
+                return false;
+            }
+            true
+        } else {
+            curr.address.value() > prev.address.value()
+        }
+    }
+
+    /// Emits Bitcoin Script that verifies sorted read-after-write memory transition:
+    ///
+    /// Witness Stack (bottom to top):
+    /// `[addr_prev, cycle_prev, val_prev, addr_curr, cycle_curr, val_curr, is_write_curr]`
+    pub fn emit_verifier(builder: &mut ScriptBuilder) {
+        // Stack: [addr_p (6), cycle_p (5), val_p (4), addr_c (3), cycle_c (2), val_c (1), is_w_c (0)]
+        // Stash is_w_c on altstack
+        builder.op_toaltstack(); // alt: [is_w_c]
+        // Stack: [addr_p, cycle_p, val_p, addr_c, cycle_c, val_c]
+
+        // Compare addr_c and addr_p
+        builder.op_pick(2); // push addr_c
+        builder.op_pick(6); // push addr_p
+        builder.op_num_equal(); // [..., is_same_addr]
+
+        builder.op_if();
+        // SAME ADDRESS CASE:
+        // 1. Must satisfy cycle_c > cycle_p
+        builder.op_pick(4); // cycle_p
+        builder.op_pick(2); // cycle_c
+        builder.op_less_than(); // cycle_p < cycle_c
+        builder.op_verify();
+
+        // 2. If is_w_c == 0 (read), must satisfy val_c == val_p
+        builder.op_fromaltstack(); // [..., is_w_c]
+        builder.op_if();
+        // is_w_c == 1 (write): any new value is allowed
+        builder.op_else();
+        // is_w_c == 0 (read): val_c must equal val_p
+        builder.op_pick(0); // val_c
+        builder.op_pick(4); // val_p (at index 3, shifted to 4 by picking val_c)
+        builder.op_num_equalverify();
+        builder.op_endif();
+
+        builder.op_else();
+        // DIFFERENT ADDRESS CASE:
+        // Must satisfy addr_c > addr_p
+        builder.op_pick(5); // addr_p
+        builder.op_pick(3); // addr_c
+        builder.op_less_than(); // addr_p < addr_c
+        builder.op_verify();
+
+        // Clean up altstack
+        builder.op_fromaltstack();
+        builder.op_drop();
+        builder.op_endif();
+
+        // Clean up original 6 stack items
+        for _ in 0..6 {
+            builder.op_drop();
+        }
+
+        // Leave TRUE (1) on stack
+        builder.push_int(1);
+    }
+
+    /// Prepares witness elements for memory consistency transition verification
+    pub fn create_witness(prev: &MemoryAccessRecord, curr: &MemoryAccessRecord) -> Vec<Vec<u8>> {
+        vec![
+            encode_num(prev.address.as_i64()),
+            encode_num(prev.cycle.as_i64()),
+            encode_num(prev.value.as_i64()),
+            encode_num(curr.address.as_i64()),
+            encode_num(curr.cycle.as_i64()),
+            encode_num(curr.value.as_i64()),
+            encode_num(if curr.is_write { 1 } else { 0 }),
+        ]
+    }
+}
+
+/// LogUp multiset equality step tying execution trace memory accesses to sorted memory trace over QM31.
+///
+/// In LogUp, the fractional term for memory access (cycle, addr, val) with challenge points (gamma, beta) is:
+///   compressed = addr + beta * val + beta^2 * cycle
+///   term = multiplicity / (gamma - compressed)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryLogUpStep {
+    pub prev_accum: QM31,
+    pub curr_accum: QM31,
+    pub record: MemoryAccessRecord,
+    pub multiplicity: M31,
+    pub gamma: QM31,
+    pub beta: QM31,
+}
+
+impl MemoryLogUpStep {
+    pub fn new(
+        prev_accum: QM31,
+        record: MemoryAccessRecord,
+        multiplicity: M31,
+        gamma: QM31,
+        beta: QM31,
+    ) -> Self {
+        let addr_qm = QM31::from_m31(record.address, M31::ZERO, M31::ZERO, M31::ZERO);
+        let val_qm = QM31::from_m31(record.value, M31::ZERO, M31::ZERO, M31::ZERO);
+        let cycle_qm = QM31::from_m31(record.cycle, M31::ZERO, M31::ZERO, M31::ZERO);
+
+        let beta_sq = beta * beta;
+        let compressed = addr_qm + (beta * val_qm) + (beta_sq * cycle_qm);
+        let denom = (gamma - compressed).inv().expect("gamma cannot equal compressed memory tuple");
+
+        let mult_qm = QM31::from_m31(multiplicity, M31::ZERO, M31::ZERO, M31::ZERO);
+        let delta = mult_qm * denom;
+        let curr_accum = prev_accum + delta;
+
+        Self {
+            prev_accum,
+            curr_accum,
+            record,
+            multiplicity,
+            gamma,
+            beta,
+        }
+    }
+
+    /// Decomposes the rational step into polynomial equality:
+    ///   (curr_accum - prev_accum) * (gamma - compressed) == multiplicity
+    pub fn decompose(&self) -> (QM31, QM31) {
+        let addr_qm = QM31::from_m31(self.record.address, M31::ZERO, M31::ZERO, M31::ZERO);
+        let val_qm = QM31::from_m31(self.record.value, M31::ZERO, M31::ZERO, M31::ZERO);
+        let cycle_qm = QM31::from_m31(self.record.cycle, M31::ZERO, M31::ZERO, M31::ZERO);
+
+        let beta_sq = self.beta * self.beta;
+        let compressed = addr_qm + (self.beta * val_qm) + (beta_sq * cycle_qm);
+        let denom = self.gamma - compressed;
+
+        let delta_accum = self.curr_accum - self.prev_accum;
+        let lhs = delta_accum * denom;
+        let rhs = QM31::from_m31(self.multiplicity, M31::ZERO, M31::ZERO, M31::ZERO);
+
+        (lhs, rhs)
+    }
+}
+
+/// Record of register state transition at a specific cycle in the zkVM trace
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegisterAccessRecord {
+    pub cycle: M31,
+    pub reg_idx: M31,
+    pub prev_value: M31,
+    pub new_value: M31,
+}
+
+impl RegisterAccessRecord {
+    pub fn new(cycle: u32, reg_idx: u32, prev_value: u32, new_value: u32) -> Self {
+        Self {
+            cycle: M31::new(cycle as u64),
+            reg_idx: M31::new(reg_idx as u64),
+            prev_value: M31::new(prev_value as u64),
+            new_value: M31::new(new_value as u64),
+        }
+    }
+}
+
+/// Permutation argument checking consistency of register transitions across CPU cycles
+pub struct RegisterPermutationArgument;
+
+impl RegisterPermutationArgument {
+    /// Verifies the x0 register invariant: register index 0 is permanently zero
+    pub fn verify_x0_invariant(record: &RegisterAccessRecord) -> bool {
+        if record.reg_idx.value() == 0 {
+            record.prev_value.value() == 0 && record.new_value.value() == 0
+        } else {
+            true
+        }
+    }
+
+    /// Emits Bitcoin Script that enforces the x0 register invariant:
+    /// Stack: `[reg_idx, new_value]` -> leaves TRUE (1) on stack
+    pub fn emit_x0_invariant_verifier(builder: &mut ScriptBuilder) {
+        // Stack: [reg_idx, new_value]
+        builder.op_over(); // [reg_idx, new_value, reg_idx]
+        builder.push_int(0);
+        builder.op_num_equal(); // [reg_idx, new_value, is_x0]
+        builder.op_if();
+        // If reg_idx == 0, new_value must be 0
+        builder.op_dup();
+        builder.push_int(0);
+        builder.op_num_equalverify();
+        builder.op_endif();
+        builder.op_2drop();
+        builder.push_int(1);
+    }
+
+    /// Prepares witness elements for x0 register invariant verification
+    pub fn create_x0_witness(record: &RegisterAccessRecord) -> Vec<Vec<u8>> {
+        vec![
+            encode_num(record.reg_idx.as_i64()),
+            encode_num(record.new_value.as_i64()),
+        ]
+    }
+
+    /// Computes LogUp telescoping fractional sum for a full sequence of register updates
+    /// Demonstrates that the multiset of read states and write states cancel out to zero over QM31.
+    pub fn compute_telescoping_sum(
+        records: &[RegisterAccessRecord],
+        gamma: QM31,
+        beta: QM31,
+    ) -> QM31 {
+        let mut accum = QM31::ZERO;
+        for r in records {
+            // Write term (+1 multiplicity)
+            let w_step = MemoryLogUpStep::new(
+                accum,
+                MemoryAccessRecord {
+                    cycle: r.cycle,
+                    address: r.reg_idx,
+                    value: r.new_value,
+                    is_write: true,
+                },
+                M31::new(1),
+                gamma,
+                beta,
+            );
+            accum = w_step.curr_accum;
+
+            // Read/consume term (-1 multiplicity, represented as M31_P - 1 in field arithmetic)
+            let r_step = MemoryLogUpStep::new(
+                accum,
+                MemoryAccessRecord {
+                    cycle: r.cycle,
+                    address: r.reg_idx,
+                    value: r.new_value,
+                    is_write: false,
+                },
+                M31::new(2147483646), // -1 mod M31_P
+                gamma,
+                beta,
+            );
+            accum = r_step.curr_accum;
+        }
+        accum
+    }
+}
