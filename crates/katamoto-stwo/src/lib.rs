@@ -235,6 +235,79 @@ mod tests {
         let mut vm_sw = Vm::with_witness(wit_sw);
         assert!(vm_sw.execute(b_sw.as_bytes()).expect("SW step failed"));
         assert_eq!(vm_sw.stack().last().unwrap(), &[1]);
+
+        // 7. Test ADDI instruction: x5 = x1 + 45 (100 + 45 = 145), PC: 0x1000 -> 0x1004
+        let addi_step = RiscvStep {
+            pc_curr: 0x1000,
+            pc_next: 0x1004,
+            opcode: RiscvOpcode::Addi,
+            rs1_val: 100,
+            rs2_val: 0,
+            rd_val: 145,
+            imm: 45,
+        };
+        assert!(addi_step.is_valid());
+        let mut b_addi = ScriptBuilder::new();
+        RiscvScript::emit_addi_step_verifier(&mut b_addi);
+        let wit_addi = RiscvScript::create_addi_witness(&addi_step);
+        let mut vm_addi = Vm::with_witness(wit_addi);
+        assert!(vm_addi.execute(b_addi.as_bytes()).expect("ADDI step failed"));
+        assert_eq!(vm_addi.stack().last().unwrap(), &[1]);
+
+        // 8. Test SLT instruction:
+        // Case 8a: 10 < 20 -> rd = 1
+        let slt_true = RiscvStep {
+            pc_curr: 0x1000,
+            pc_next: 0x1004,
+            opcode: RiscvOpcode::Slt,
+            rs1_val: 10,
+            rs2_val: 20,
+            rd_val: 1,
+            imm: 0,
+        };
+        assert!(slt_true.is_valid());
+        let mut b_slt_t = ScriptBuilder::new();
+        RiscvScript::emit_slt_step_verifier(&mut b_slt_t);
+        let wit_slt_t = RiscvScript::create_slt_witness(&slt_true);
+        let mut vm_slt_t = Vm::with_witness(wit_slt_t);
+        assert!(vm_slt_t.execute(b_slt_t.as_bytes()).expect("SLT true failed"));
+        assert_eq!(vm_slt_t.stack().last().unwrap(), &[1]);
+
+        // Case 8b: 30 < 20 -> rd = 0
+        let slt_false = RiscvStep {
+            pc_curr: 0x1000,
+            pc_next: 0x1004,
+            opcode: RiscvOpcode::Slt,
+            rs1_val: 30,
+            rs2_val: 20,
+            rd_val: 0,
+            imm: 0,
+        };
+        assert!(slt_false.is_valid());
+        let mut b_slt_f = ScriptBuilder::new();
+        RiscvScript::emit_slt_step_verifier(&mut b_slt_f);
+        let wit_slt_f = RiscvScript::create_slt_witness(&slt_false);
+        let mut vm_slt_f = Vm::with_witness(wit_slt_f);
+        assert!(vm_slt_f.execute(b_slt_f.as_bytes()).expect("SLT false failed"));
+        assert_eq!(vm_slt_f.stack().last().unwrap(), &[1]);
+
+        // 9. Test SLTI instruction: 15 < 25 -> rd = 1
+        let slti_step = RiscvStep {
+            pc_curr: 0x1000,
+            pc_next: 0x1004,
+            opcode: RiscvOpcode::Slti,
+            rs1_val: 15,
+            rs2_val: 0,
+            rd_val: 1,
+            imm: 25,
+        };
+        assert!(slti_step.is_valid());
+        let mut b_slti = ScriptBuilder::new();
+        RiscvScript::emit_slti_step_verifier(&mut b_slti);
+        let wit_slti = RiscvScript::create_slti_witness(&slti_step);
+        let mut vm_slti = Vm::with_witness(wit_slti);
+        assert!(vm_slti.execute(b_slti.as_bytes()).expect("SLTI step failed"));
+        assert_eq!(vm_slti.stack().last().unwrap(), &[1]);
     }
 
     #[test]

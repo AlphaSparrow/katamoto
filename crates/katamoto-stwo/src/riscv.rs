@@ -13,6 +13,10 @@ pub enum RiscvOpcode {
     Beq = 6,
     Jal = 7,
     Bne = 8,
+    Addi = 9,
+    Slt = 10,
+    Sltu = 11,
+    Slti = 12,
 }
 
 impl RiscvOpcode {
@@ -27,6 +31,10 @@ impl RiscvOpcode {
             6 => Some(Self::Beq),
             7 => Some(Self::Jal),
             8 => Some(Self::Bne),
+            9 => Some(Self::Addi),
+            10 => Some(Self::Slt),
+            11 => Some(Self::Sltu),
+            12 => Some(Self::Slti),
             _ => None,
         }
     }
@@ -111,6 +119,21 @@ impl RiscvStep {
             RiscvOpcode::Jal => {
                 let target = (self.pc_curr as i64 + self.imm as i64) as u32;
                 self.rd_val == self.pc_curr + 4 && self.pc_next == target
+            }
+            RiscvOpcode::Addi => {
+                self.rd_val == self.rs1_val.wrapping_add(self.imm as u32) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Slt => {
+                let is_lt = (self.rs1_val as i32) < (self.rs2_val as i32);
+                self.rd_val == (if is_lt { 1 } else { 0 }) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Sltu => {
+                let is_lt = self.rs1_val < self.rs2_val;
+                self.rd_val == (if is_lt { 1 } else { 0 }) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Slti => {
+                let is_lt = (self.rs1_val as i32) < self.imm;
+                self.rd_val == (if is_lt { 1 } else { 0 }) && self.pc_next == self.pc_curr + 4
             }
         }
     }
@@ -378,6 +401,89 @@ impl RiscvScript {
             katamoto_script::builder::encode_num(step.pc_next as i64),
             katamoto_script::builder::encode_num(step.rd_val as i64),
             katamoto_script::builder::encode_num(step.pc_curr as i64),
+        ]
+    }
+
+    /// Emits script that verifies an ADDI (Add Immediate) instruction execution step:
+    /// Asserts:
+    /// 1. `rd_val == rs1_val + imm`
+    /// 2. `pc_next == pc_curr + 4`
+    ///
+    /// Expected Witness Stack: `[pc_next, pc_curr, rd_val, imm, rs1_val]`
+    pub fn emit_addi_step_verifier(builder: &mut ScriptBuilder) {
+        // Stack top: [pc_next, pc_curr, rd_val, imm, rs1_val]
+        builder.op_add(); // [pc_next, pc_curr, rd_val, (rs1 + imm)]
+        builder.op_equalverify(); // [pc_next, pc_curr]
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits script that verifies an SLT (Set Less Than, Signed) instruction execution step:
+    /// Asserts:
+    /// 1. `rd_val == (rs1_val < rs2_val ? 1 : 0)`
+    /// 2. `pc_next == pc_curr + 4`
+    ///
+    /// Expected Witness Stack: `[pc_next, pc_curr, rd_val, rs2_val, rs1_val]`
+    pub fn emit_slt_step_verifier(builder: &mut ScriptBuilder) {
+        // Stack top: [pc_next, pc_curr, rd_val, rs2_val, rs1_val]
+        builder.op_swap(); // [pc_next, pc_curr, rd_val, rs1_val, rs2_val]
+        builder.push_opcode(katamoto_script::Opcode::OpLessThan); // [pc_next, pc_curr, rd_val, (rs1 < rs2)]
+        builder.op_equalverify(); // [pc_next, pc_curr]
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits script that verifies an SLTI (Set Less Than Immediate, Signed) instruction execution step:
+    /// Asserts:
+    /// 1. `rd_val == (rs1_val < imm ? 1 : 0)`
+    /// 2. `pc_next == pc_curr + 4`
+    ///
+    /// Expected Witness Stack: `[pc_next, pc_curr, rd_val, imm, rs1_val]`
+    pub fn emit_slti_step_verifier(builder: &mut ScriptBuilder) {
+        // Stack top: [pc_next, pc_curr, rd_val, imm, rs1_val]
+        builder.op_swap(); // [pc_next, pc_curr, rd_val, rs1_val, imm]
+        builder.push_opcode(katamoto_script::Opcode::OpLessThan); // [pc_next, pc_curr, rd_val, (rs1 < imm)]
+        builder.op_equalverify(); // [pc_next, pc_curr]
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Creates witness vector for ADDI instruction verification
+    pub fn create_addi_witness(step: &RiscvStep) -> Vec<Vec<u8>> {
+        vec![
+            katamoto_script::builder::encode_num(step.pc_next as i64),
+            katamoto_script::builder::encode_num(step.pc_curr as i64),
+            katamoto_script::builder::encode_num(step.rd_val as i64),
+            katamoto_script::builder::encode_num(step.imm as i64),
+            katamoto_script::builder::encode_num(step.rs1_val as i64),
+        ]
+    }
+
+    /// Creates witness vector for SLT or SLTU instruction verification
+    pub fn create_slt_witness(step: &RiscvStep) -> Vec<Vec<u8>> {
+        vec![
+            katamoto_script::builder::encode_num(step.pc_next as i64),
+            katamoto_script::builder::encode_num(step.pc_curr as i64),
+            katamoto_script::builder::encode_num(step.rd_val as i64),
+            katamoto_script::builder::encode_num(step.rs2_val as i64),
+            katamoto_script::builder::encode_num(step.rs1_val as i64),
+        ]
+    }
+
+    /// Creates witness vector for SLTI instruction verification
+    pub fn create_slti_witness(step: &RiscvStep) -> Vec<Vec<u8>> {
+        vec![
+            katamoto_script::builder::encode_num(step.pc_next as i64),
+            katamoto_script::builder::encode_num(step.pc_curr as i64),
+            katamoto_script::builder::encode_num(step.rd_val as i64),
+            katamoto_script::builder::encode_num(step.imm as i64),
+            katamoto_script::builder::encode_num(step.rs1_val as i64),
         ]
     }
 }
