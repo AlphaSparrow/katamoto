@@ -426,3 +426,81 @@ fn test_cli_two_level_recursive_bisection_slashing() {
     let mut vm_colin = Vm::with_witness(l2_colin.witness_items.clone());
     assert!(vm_colin.execute(&l2_colin.leaf_script).unwrap());
 }
+
+#[test]
+fn test_cli_soundness_bounds_report() {
+    use katamoto_fri::security::derive_soundness_report;
+
+    let report = derive_soundness_report(1, 4, 0);
+    assert_eq!(report.log_blowup, 1);
+    assert_eq!(report.query_count, 4);
+    assert!(report.unique_decoding_total_bits < 10.0);
+    assert!(report.johnson_bound_total_bits < 10.0);
+    assert!(report.capacity_total_bits < 10.0);
+
+    let table = report.format_table();
+    assert!(table.contains("Unique Decoding"));
+    assert!(table.contains("Johnson Bound"));
+    assert!(table.contains("Conjectured Capacity"));
+}
+
+#[test]
+fn test_cli_bitvm3_one_round_cut_and_choose() {
+    use katamoto_air::bisection::BitVm3CutAndChoose;
+    use katamoto_field::M31;
+    use katamoto_script::OutPoint;
+
+    let op_pk = [0x33u8; 32];
+    let chal_pk = [0x44u8; 32];
+    let checkpoints = vec![[0x01u8; 32], [0x02u8; 32], [0x03u8; 32], [0x04u8; 32]];
+
+    let bitvm3 = BitVm3CutAndChoose::new(op_pk, chal_pk, checkpoints, 50_000_000, 144);
+    let funding_outpoint = OutPoint::new([0xbb; 32], 0);
+    let (assert_tx, tree) = bitvm3.build_assert_tx(funding_outpoint);
+
+    assert_eq!(tree.leaves.len(), 4); // 3 transitions + 1 timeout
+    assert_eq!(assert_tx.outputs.len(), 1);
+
+    // Create fraud slashing spend at step 0
+    let chal_sig = [0x55u8; 64];
+    let fraud_next = M31::new(999);
+    let curr = M31::new(2);
+    let prev = M31::new(1);
+    let spend = bitvm3.create_slashing_spend(&tree, 0, chal_sig, fraud_next, curr, prev);
+
+    let mut vm = Vm::with_witness(spend.witness_items.clone());
+    let ok = vm.execute(&spend.leaf_script).expect("Slashing spend failed");
+    assert!(ok);
+
+    let assert_outpoint = OutPoint::new(assert_tx.txid_bytes(), 0);
+    let chal_dest = [0x66u8; 32];
+    let slash_tx = bitvm3.build_slashing_tx(assert_outpoint, &spend, &chal_dest);
+    assert_eq!(slash_tx.outputs[0].value, 50_000_000);
+}
+
+#[test]
+fn test_cli_ctv_emulation_and_congestion_tree() {
+    use katamoto_script::tx::{CtvCongestionTree, CtvScript};
+    use katamoto_script::OutPoint;
+
+    let root_utxo = OutPoint::new([0xcc; 32], 0);
+    let child_a = vec![0x51, 0x20, 0x11, 0x11];
+    let child_b = vec![0x51, 0x20, 0x22, 0x22];
+
+    let node = CtvCongestionTree::build_binary_split(
+        root_utxo,
+        2_000_000,
+        2_000,
+        child_a,
+        child_b,
+    );
+
+    assert_eq!(node.tx.outputs.len(), 2);
+    assert_eq!(node.tx.outputs[0].value, 999_000);
+    assert_eq!(node.tx.outputs[1].value, 999_000);
+
+    let witness = CtvScript::create_witness(&node.template);
+    let mut vm = Vm::with_witness(witness);
+    let ok = vm.execute(&node.script).expect("CTV emulation spend failed");
+    assert!(ok);
+}

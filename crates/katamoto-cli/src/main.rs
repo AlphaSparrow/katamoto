@@ -1,5 +1,5 @@
 use katamoto_air::{
-    bisection::BitVm2DisputeGraph,
+    bisection::{BitVm2DisputeGraph, BitVm3CutAndChoose},
     constraints::LogUpStep,
     dsl::{BitwiseOpsGadget, RangeCheck16Gadget, RangeCheck8Gadget, Sha256RoundGadget},
     CircleStarkTapTreeCompiler, DisputeResolutionScript, ExecutionTrace, StarkTapTreeCompiler,
@@ -14,7 +14,7 @@ use katamoto_fri::{
     batch_merkle::{MixedBatchMerkleTree, MixedColumn},
     circle_folding::{CircleFriScript, CircleFriYStep},
     merkle::MerkleProof,
-    security::{AdaptiveSecuritySelector, FriSecurityConfig, ProximityRegime},
+    security::{derive_soundness_report, AdaptiveSecuritySelector, FriSecurityConfig, ProximityRegime},
     tradeoffs::{FriTradeoffMatrix, L1SettlementCostModel},
     BatchMerkleTree, FriQueryStep, FriRoundQuery, FriScript, MerkleScript, MerkleTree, TapLeaf,
     TapTree, Transcript, TranscriptScript,
@@ -22,7 +22,7 @@ use katamoto_fri::{
 use katamoto_script::{
     builder::encode_num,
     ots::{WinternitzOTS, WotsM31Commitment},
-    tx::{CovenantScript, TxOut},
+    tx::{CovenantScript, CtvCongestionTree, CtvScript, TxOut},
     vault::PactVault,
     OutPoint, ScriptBuilder, TestMempoolAccept, Vm,
 };
@@ -67,6 +67,9 @@ COMMANDS:
     pq-vault [SATOSHIS] [TIMELOCK]     Demonstrate Post-Quantum Recoverable Bitcoin Vault (PACT) under quantum attack
     verify-headers [COUNT]             Verify ZeroSync-style Bitcoin block header chain in zkVM & dispute TapTree
     tradeoffs [SEC] [RATE] [LOG_D]     Analyze Pareto trade-off matrix & economic L1 settlement cost model
+    soundness [BLOWUP] [QUERIES] [POW] Print formal FRI list-decoding soundness bounds report
+    bitvm3 [TRANSITIONS] [BOND_SATS]   Compile 1-round BitVM3 cut-and-choose dispute engine & slash
+    ctv-covenant                       Demonstrate BIP-119 CTV emulation & congestion payment tree
     help                               Print this help message
 "#);
 }
@@ -1221,6 +1224,23 @@ fn main() {
             run_tradeoffs(&args);
         }
 
+        "soundness" => {
+            let log_blowup: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let query_count: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(4);
+            let pow_bits: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
+            run_soundness_command(log_blowup, query_count, pow_bits);
+        }
+
+        "bitvm3" => {
+            let transitions: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
+            let bond_sats: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(100_000_000);
+            run_bitvm3_command(transitions, bond_sats);
+        }
+
+        "ctv-covenant" => {
+            run_ctv_covenant_command();
+        }
+
         "bench" => {
             let json_mode = args.iter().any(|a| a == "--json");
             run_benchmarks(json_mode);
@@ -1682,4 +1702,91 @@ fn run_tradeoffs(args: &[String]) {
         / fastest.settlement_cost_sats as f64)
         * 100.0;
     println!("  [SAVINGS]                PoW grinding & high-arity folding reduces L1 settlement fee by {:.1}%!\n", fee_saving);
+}
+
+fn run_soundness_command(log_blowup: usize, query_count: usize, pow_bits: usize) {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: Rigorous FRI Soundness Derivation (Unique vs Johnson vs Conjectured)");
+    println!("==========================================================================================");
+    let report = derive_soundness_report(log_blowup, query_count, pow_bits);
+    println!("{}", report.format_table());
+    println!("  Summary: FRI soundness derivation successfully computed.\n");
+}
+
+fn run_bitvm3_command(transitions: usize, bond_sats: u64) {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: BitVM3 1-Round Cut-and-Choose Dispute State Machine");
+    println!("==========================================================================================");
+    let op_pk = [0x11u8; 32];
+    let chal_pk = [0x22u8; 32];
+    let checkpoints: Vec<[u8; 32]> = (0..=transitions)
+        .map(|i| {
+            let mut h = [0u8; 32];
+            h[0] = (i + 1) as u8;
+            h
+        })
+        .collect();
+    let timelock = 144u32;
+
+    let bitvm3 = BitVm3CutAndChoose::new(op_pk, chal_pk, checkpoints, bond_sats, timelock);
+    let funding_outpoint = OutPoint::new([0xaa; 32], 0);
+    let (assert_tx, tree) = bitvm3.build_assert_tx(funding_outpoint);
+
+    println!("  Operator PubKey:    0x{}", hex::encode(op_pk));
+    println!("  Challenger PubKey:  0x{}", hex::encode(chal_pk));
+    println!("  Dispute Bond:       {} sats ({} BTC)", bond_sats, bond_sats as f64 / 1e8);
+    println!("  State Transitions:  {}", transitions);
+    println!("  TapTree Leaf Count: {}", tree.leaves.len());
+    println!("  Assert TxID:        0x{}", hex::encode(assert_tx.txid_bytes()));
+
+    // Simulate fraudulent transition at step 1
+    let step_idx = 1;
+    let prev = M31::new(1);
+    let curr = M31::new(2);
+    let fraud_next = M31::new(99999);
+    let chal_sig = [0x77u8; 64];
+
+    let spend = bitvm3.create_slashing_spend(&tree, step_idx, chal_sig, fraud_next, curr, prev);
+    let mut vm = Vm::with_witness(spend.witness_items.clone());
+    let ok = vm.execute(&spend.leaf_script).expect("Slashing spend execution failed in VM");
+    assert!(ok);
+
+    let assert_outpoint = OutPoint::new(assert_tx.txid_bytes(), 0);
+    let chal_dest = [0x88u8; 32];
+    let slash_tx = bitvm3.build_slashing_tx(assert_outpoint, &spend, &chal_dest);
+
+    println!("  Slashing Leaf:      {}", spend.leaf_name);
+    println!("  Slashing Script:    {} bytes (Under 520B consensus limit: {})", spend.leaf_script.len(), spend.leaf_script.len() <= 520);
+    println!("  Slashing Tx VSize:  {} vB", slash_tx.vsize());
+    println!("  [SUCCESS] BitVM3 1-Round Slashing executed in Tapscript VM without interactive bisection!\n");
+}
+
+fn run_ctv_covenant_command() {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: BIP-119 CheckTemplateVerify Emulation & CTV Congestion Payment Tree");
+    println!("==========================================================================================");
+    let root_utxo = OutPoint::new([0xee; 32], 0);
+    let child_a = vec![0x51, 0x20, 0xaa, 0xaa];
+    let child_b = vec![0x51, 0x20, 0xbb, 0xbb];
+
+    let node = CtvCongestionTree::build_binary_split(
+        root_utxo,
+        1_000_000,
+        1_000,
+        child_a,
+        child_b,
+    );
+
+    println!("  Root UTXO:          0x{}:0", hex::encode(node.tx.inputs[0].previous_output.txid));
+    println!("  Template Hash:      0x{}", hex::encode(node.template_hash));
+    println!("  CTV Tapscript:      {} bytes (OP_CAT emulation)", node.script.len());
+    println!("  Output 0 Value:     {} sats", node.tx.outputs[0].value);
+    println!("  Output 1 Value:     {} sats", node.tx.outputs[1].value);
+
+    let witness = CtvScript::create_witness(&node.template);
+    let mut vm = Vm::with_witness(witness);
+    let ok = vm.execute(&node.script).expect("CTV script execution failed");
+    assert!(ok);
+
+    println!("  [SUCCESS] CTV Emulation covenant verified in Bitcoin Script VM!\n");
 }

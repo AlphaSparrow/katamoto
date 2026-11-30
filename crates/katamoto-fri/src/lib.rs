@@ -22,8 +22,9 @@ pub use quaternary_merkle::{
     QuaternaryMerkleTree,
 };
 pub use security::{
-    AdaptiveSecuritySelector, FriSecurityConfig, ListDecodingCalculator, ProofSizeBudgetOptimizer,
-    ProximityRegime, QueryDomainSampler, SettlementEstimate, SoundnessDerivationReport,
+    derive_soundness_report, AdaptiveSecuritySelector, FriSecurityConfig, ListDecodingCalculator,
+    ProofSizeBudgetOptimizer, ProximityRegime, QueryDomainSampler, SettlementEstimate,
+    SoundnessDerivationReport,
 };
 pub use taproot::{tagged_hash, TapLeaf, TapTree, TaprootStarkSpend, TAPSCRIPT_LEAF_VERSION};
 pub use tradeoffs::{FriTradeoffMatrix, L1SettlementCostModel, TradeoffPoint};

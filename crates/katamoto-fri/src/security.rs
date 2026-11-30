@@ -406,6 +406,20 @@ impl SoundnessDerivationReport {
     }
 }
 
+/// Derives an exhaustive soundness derivation report across proximity regimes
+pub fn derive_soundness_report(
+    log_blowup: usize,
+    query_count: usize,
+    pow_bits: usize,
+) -> SoundnessDerivationReport {
+    ListDecodingCalculator::derive_soundness_report(
+        log_blowup as u32,
+        query_count as u32,
+        pow_bits as u32,
+        16,
+    )
+}
+
 /// Optimizes proof settlement size and finds optimal configuration within byte/KB constraints
 pub struct ProofSizeBudgetOptimizer;
 

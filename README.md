@@ -2,7 +2,7 @@
 
 **Zero-Knowledge STARK Verifier & Tapscript Compiler for Bitcoin**
 
-[![Build & Test](https://img.shields.io/badge/tests-128%2F128%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
+[![Build & Test](https://img.shields.io/badge/tests-148%2F148%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
 [![Rust](https://img.shields.io/badge/rust-2021-blue?style=flat-square)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![BIP-347](https://img.shields.io/badge/BIP--347-OP__CAT-success?style=flat-square)](https://github.com/bitcoin/bips/pull/1628)
@@ -19,6 +19,10 @@ Katamoto is a cryptographic execution engine and Tapscript compiler that compile
 * **Quaternary (4-ary) & Preimage-Bound Merkle Trees**: Supports both binary and 4-ary Merkle trees using `OP_CAT` and `OP_SHA256`. 4-ary Merkle trees halve authentication depth ($\log_4 N = \frac{1}{2}\log_2 N$), slashing on-chain hashing calls by 50%.
 * **High-Arity Circle FRI Folding**: Supports 4-to-1, 8-to-1, and 16-to-1 skip-layer folding, eliminating up to 75% of intermediate Merkle commitments and fitting well within standard 520-byte leaf limits.
 * **Vectorized Hint Packing Gadgets**: Verifies batches of 16-bit range checks and LogUp lookup arguments via `OP_CAT` hint serialization and `OP_SIZE` (0x82) boundary enforcement.
+* **BIP-119 CheckTemplateVerify (CTV) Emulation**: Implements canonical CTV covenants and multi-hop congestion trees via `OP_CAT` and SHA-256 committing to version, locktime, sequences, and outputs within 84 bytes.
+* **BitVM3 1-Round Cut-and-Choose**: Partitioned state checkpointing eliminating multi-round interactive bisection entirely for instantaneous on-chain dispute slashing.
+* **Multi-Column LogUp Memory & Registers**: Enforces read-after-write sorted memory consistency and register permutation arguments via fractional derivative sums over $QM_{31}$.
+* **Poseidon2 over Mersenne-31**: Algebraic hash permutation with $x^5$ S-box and MDS linear diffusion for native zero-knowledge circuits in Script.
 * **BIP-341 Covenant Introspection**: Native `SIGHASH_ALL` and `SIGHASH_SINGLE` covenant introspection builders verifying spending outputs directly on stack.
 * **2-Level Dispute Bisection State Machine**:
   * **Level 1**: Pinpoints a disputed execution statement out of $N$ aggregated claims via Merkle path isolation.
@@ -120,7 +124,7 @@ Restoring `OP_MUL` (with 32-bit or 64-bit wide output $[L, H]$) radically transf
 git clone https://github.com/AlphaSparrow/katamoto.git
 cd katamoto
 
-# Run complete workspace test suite (128 tests across 6 crates)
+# Run complete workspace test suite (148 tests across 6 crates)
 cargo test --workspace
 
 # Run benchmarks and folding telemetry
@@ -128,6 +132,15 @@ cargo run -p katamoto-cli -- bench
 
 # Explore multi-dimensional L1 settlement trade-offs and Pareto frontier
 cargo run -p katamoto-cli -- tradeoffs 96 4 16
+
+# Derive formal FRI soundness bounds (Unique vs Johnson vs Conjectured)
+cargo run -p katamoto-cli -- soundness 1 4 0
+
+# Simulate BitVM3 1-round cut-and-choose slashing on Tapscript VM
+cargo run -p katamoto-cli -- bitvm3 4 100000000
+
+# Demonstrate BIP-119 CTV emulation & congestion payment tree
+cargo run -p katamoto-cli -- ctv-covenant
 
 # Emit raw Taproot spend transaction and testmempoolaccept JSON payload
 cargo run -p katamoto-cli -- emit-tx 0
