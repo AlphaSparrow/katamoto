@@ -291,6 +291,119 @@ impl ListDecodingCalculator {
             (effective_target - query_bits).ceil() as u32
         }
     }
+
+    /// Derives an exhaustive soundness derivation report across all 3 proximity regimes
+    pub fn derive_soundness_report(
+        log_blowup: u32,
+        query_count: u32,
+        pow_bits: u32,
+        log_domain_size: u32,
+    ) -> SoundnessDerivationReport {
+        let blowup = 1u32 << log_blowup;
+        let code_rate = 1.0 / blowup as f64;
+
+        let u_bpq = Self::bits_per_query(log_blowup, ProximityRegime::UniqueDecoding);
+        let j_bpq = Self::bits_per_query(log_blowup, ProximityRegime::JohnsonBound);
+        let c_bpq = Self::bits_per_query(log_blowup, ProximityRegime::ListDecodingCapacity);
+
+        let u_qbits = query_count as f64 * u_bpq;
+        let j_qbits = query_count as f64 * j_bpq;
+        let c_qbits = query_count as f64 * c_bpq;
+
+        let u_total = Self::calculate_soundness_bits(query_count, log_blowup, pow_bits, log_domain_size, ProximityRegime::UniqueDecoding);
+        let j_total = Self::calculate_soundness_bits(query_count, log_blowup, pow_bits, log_domain_size, ProximityRegime::JohnsonBound);
+        let c_total = Self::calculate_soundness_bits(query_count, log_blowup, pow_bits, log_domain_size, ProximityRegime::ListDecodingCapacity);
+
+        let min_q_96 = (
+            Self::calculate_min_queries(96, pow_bits, log_blowup, log_domain_size, ProximityRegime::UniqueDecoding),
+            Self::calculate_min_queries(96, pow_bits, log_blowup, log_domain_size, ProximityRegime::JohnsonBound),
+            Self::calculate_min_queries(96, pow_bits, log_blowup, log_domain_size, ProximityRegime::ListDecodingCapacity),
+        );
+
+        let min_q_128 = (
+            Self::calculate_min_queries(128, pow_bits, log_blowup, log_domain_size, ProximityRegime::UniqueDecoding),
+            Self::calculate_min_queries(128, pow_bits, log_blowup, log_domain_size, ProximityRegime::JohnsonBound),
+            Self::calculate_min_queries(128, pow_bits, log_blowup, log_domain_size, ProximityRegime::ListDecodingCapacity),
+        );
+
+        SoundnessDerivationReport {
+            log_blowup,
+            blowup_factor: blowup,
+            code_rate,
+            query_count,
+            pow_bits,
+            unique_decoding_bits_per_query: u_bpq,
+            unique_decoding_query_bits: u_qbits,
+            unique_decoding_total_bits: u_total,
+            johnson_bound_bits_per_query: j_bpq,
+            johnson_bound_query_bits: j_qbits,
+            johnson_bound_total_bits: j_total,
+            capacity_bits_per_query: c_bpq,
+            capacity_query_bits: c_qbits,
+            capacity_total_bits: c_total,
+            min_queries_for_96_bits: min_q_96,
+            min_queries_for_128_bits: min_q_128,
+        }
+    }
+}
+
+/// Detailed mathematical soundness derivation report comparing proximity regimes
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundnessDerivationReport {
+    pub log_blowup: u32,
+    pub blowup_factor: u32,
+    pub code_rate: f64,
+    pub query_count: u32,
+    pub pow_bits: u32,
+    pub unique_decoding_bits_per_query: f64,
+    pub unique_decoding_query_bits: f64,
+    pub unique_decoding_total_bits: f64,
+    pub johnson_bound_bits_per_query: f64,
+    pub johnson_bound_query_bits: f64,
+    pub johnson_bound_total_bits: f64,
+    pub capacity_bits_per_query: f64,
+    pub capacity_query_bits: f64,
+    pub capacity_total_bits: f64,
+    pub min_queries_for_96_bits: (u32, u32, u32),
+    pub min_queries_for_128_bits: (u32, u32, u32),
+}
+
+impl SoundnessDerivationReport {
+    pub fn format_table(&self) -> String {
+        format!(
+            "--- Circle FRI Soundness Derivation ---\n\
+             Code Rate (rho): {:.4} ({}x blowup)\n\
+             PoW Grinding Bits: {} bits | Query Count: {}\n\
+             \n\
+             1. Unique Decoding (delta = (1 - rho)/2 = {:.4}):\n\
+                Bits/Query: {:.3} bits | Query Bits: {:.2} bits | Total Security: {:.2} bits\n\
+             2. Johnson Bound (delta = 1 - sqrt(rho) = {:.4}):\n\
+                Bits/Query: {:.3} bits | Query Bits: {:.2} bits | Total Security: {:.2} bits\n\
+             3. Conjectured Capacity (delta = 1 - rho = {:.4}):\n\
+                Bits/Query: {:.3} bits | Query Bits: {:.2} bits | Total Security: {:.2} bits\n\
+             \n\
+             Minimum Queries to Reach 96-Bit Security (with {} PoW bits):\n\
+                - Unique Decoding: {} queries\n\
+                - Johnson Bound: {} queries\n\
+                - Conjectured Capacity: {} queries\n\
+             Minimum Queries to Reach 128-Bit Security (with {} PoW bits):\n\
+                - Unique Decoding: {} queries\n\
+                - Johnson Bound: {} queries\n\
+                - Conjectured Capacity: {} queries",
+            self.code_rate, self.blowup_factor,
+            self.pow_bits, self.query_count,
+            (1.0 - self.code_rate) / 2.0,
+            self.unique_decoding_bits_per_query, self.unique_decoding_query_bits, self.unique_decoding_total_bits,
+            1.0 - self.code_rate.sqrt(),
+            self.johnson_bound_bits_per_query, self.johnson_bound_query_bits, self.johnson_bound_total_bits,
+            1.0 - self.code_rate,
+            self.capacity_bits_per_query, self.capacity_query_bits, self.capacity_total_bits,
+            self.pow_bits,
+            self.min_queries_for_96_bits.0, self.min_queries_for_96_bits.1, self.min_queries_for_96_bits.2,
+            self.pow_bits,
+            self.min_queries_for_128_bits.0, self.min_queries_for_128_bits.1, self.min_queries_for_128_bits.2
+        )
+    }
 }
 
 /// Optimizes proof settlement size and finds optimal configuration within byte/KB constraints
@@ -665,5 +778,28 @@ mod tests {
                 "Proof KB size must be non-increasing with higher PoW grinding"
             );
         }
+    }
+
+    #[test]
+    fn test_soundness_derivation_report_and_table_format() {
+        let report = ListDecodingCalculator::derive_soundness_report(1, 4, 0, 16);
+        assert_eq!(report.blowup_factor, 2);
+        assert_eq!(report.code_rate, 0.5);
+
+        // For 4 queries with blowup 2x, pow = 0:
+        // Unique decoding: 4 * 0.415 = ~1.66 bits
+        // Johnson bound: 4 * 0.500 = 2.0 bits
+        // Conjectured capacity: 4 * 1.000 = 4.0 bits
+        assert!(report.unique_decoding_total_bits < 2.0);
+        assert!((report.johnson_bound_total_bits - 2.0).abs() < 1e-4);
+        assert!((report.capacity_total_bits - 4.0).abs() < 1e-4);
+
+        // With 4 queries under blowup 2x, total security is strictly < 10 bits!
+        assert!(report.capacity_total_bits < 10.0);
+
+        let table = report.format_table();
+        assert!(table.contains("Circle FRI Soundness Derivation"));
+        assert!(table.contains("Unique Decoding"));
+        assert!(table.contains("Johnson Bound"));
     }
 }
