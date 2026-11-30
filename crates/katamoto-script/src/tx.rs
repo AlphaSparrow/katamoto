@@ -700,6 +700,225 @@ impl CovenantScript {
     }
 }
 
+/// BIP-119 CheckTemplateVerify (CTV) specification structure emulated via BIP-347 OP_CAT.
+///
+/// In standard BIP-119, OP_CHECKTEMPLATEVERIFY hashes transaction components to commit to:
+/// - nVersion (4 bytes)
+/// - nLockTime (4 bytes)
+/// - nInputs (4 bytes)
+/// - sha256(sequences) (32 bytes)
+/// - nOutputs (4 bytes)
+/// - sha256(outputs) (32 bytes)
+/// - input_index (4 bytes)
+///
+/// Total concatenated length is 84 bytes, perfectly within the standard 520-byte stack element limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CtvTemplate {
+    pub version: u32,
+    pub lock_time: u32,
+    pub input_count: u32,
+    pub sha_sequences: [u8; 32],
+    pub output_count: u32,
+    pub sha_outputs: [u8; 32],
+    pub input_index: u32,
+}
+
+impl CtvTemplate {
+    pub fn new(
+        version: u32,
+        lock_time: u32,
+        input_count: u32,
+        sha_sequences: [u8; 32],
+        output_count: u32,
+        sha_outputs: [u8; 32],
+        input_index: u32,
+    ) -> Self {
+        Self {
+            version,
+            lock_time,
+            input_count,
+            sha_sequences,
+            output_count,
+            sha_outputs,
+            input_index,
+        }
+    }
+
+    /// Derives a CtvTemplate directly from a Katamoto Transaction and specified input index.
+    pub fn from_tx(tx: &Transaction, input_index: u32) -> Self {
+        let mut seq_buf = Vec::with_capacity(tx.inputs.len() * 4);
+        for inp in &tx.inputs {
+            seq_buf.extend_from_slice(&inp.sequence.to_le_bytes());
+        }
+        let sha_sequences: [u8; 32] = Sha256::digest(&seq_buf).into();
+
+        let mut out_buf = Vec::new();
+        for out in &tx.outputs {
+            out.serialize(&mut out_buf);
+        }
+        let sha_outputs: [u8; 32] = Sha256::digest(&out_buf).into();
+
+        Self {
+            version: tx.version as u32,
+            lock_time: tx.lock_time,
+            input_count: tx.inputs.len() as u32,
+            sha_sequences,
+            output_count: tx.outputs.len() as u32,
+            sha_outputs,
+            input_index,
+        }
+    }
+
+    /// Produces the 84-byte canonical BIP-119 template preimage.
+    pub fn to_preimage_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(84);
+        buf.extend_from_slice(&self.version.to_le_bytes());
+        buf.extend_from_slice(&self.lock_time.to_le_bytes());
+        buf.extend_from_slice(&self.input_count.to_le_bytes());
+        buf.extend_from_slice(&self.sha_sequences);
+        buf.extend_from_slice(&self.output_count.to_le_bytes());
+        buf.extend_from_slice(&self.sha_outputs);
+        buf.extend_from_slice(&self.input_index.to_le_bytes());
+        buf
+    }
+
+    /// Computes the 32-byte BIP-119 CheckTemplateVerify commitment hash:
+    /// `SHA256(version || lock_time || input_count || sha_sequences || output_count || sha_outputs || input_index)`
+    pub fn compute_template_hash(&self) -> [u8; 32] {
+        let preimage = self.to_preimage_bytes();
+        Sha256::digest(&preimage).into()
+    }
+
+    /// Prepares witness chunks for the OP_CAT script verifier.
+    /// In Script execution order, witness elements are placed such that:
+    /// `[version, lock_time, input_count, sha_sequences, output_count, sha_outputs, input_index]`
+    pub fn to_witness_chunks(&self) -> Vec<Vec<u8>> {
+        vec![
+            self.version.to_le_bytes().to_vec(),
+            self.lock_time.to_le_bytes().to_vec(),
+            self.input_count.to_le_bytes().to_vec(),
+            self.sha_sequences.to_vec(),
+            self.output_count.to_le_bytes().to_vec(),
+            self.sha_outputs.to_vec(),
+            self.input_index.to_le_bytes().to_vec(),
+        ]
+    }
+}
+
+/// Bitcoin Script Gadget for BIP-119 CheckTemplateVerify (CTV) emulation via BIP-347 OP_CAT
+pub struct CtvScript;
+
+impl CtvScript {
+    /// Emits Bitcoin Script that verifies a CTV template using 6 OP_CAT operations and OP_SHA256.
+    ///
+    /// Expected Witness Stack:
+    /// `[version, lock_time, input_count, sha_sequences, output_count, sha_outputs, input_index]`
+    /// (with `input_index` at the top of the stack).
+    ///
+    /// Script logic:
+    /// 1. Iteratively concatenates 7 template chunks into the 84-byte canonical preimage using OP_CAT.
+    /// 2. Hashes with OP_SHA256.
+    /// 3. Checks equality with `expected_template_hash`.
+    pub fn emit_ctv_verifier(builder: &mut ScriptBuilder, expected_template_hash: &[u8; 32]) {
+        // 6 consecutive OP_CAT operations combine all 7 elements
+        for _ in 0..6 {
+            builder.op_cat();
+        }
+
+        // Hash assembled 84-byte template
+        builder.op_sha256();
+
+        // Verify template hash matches expected commitment
+        builder.push_slice(expected_template_hash);
+        builder.op_equal();
+    }
+
+    /// Emits Bitcoin Script that verifies both an explicit output commitment (`expected_sha_outputs`)
+    /// and the full CTV template hash.
+    pub fn emit_ctv_with_output_assertion(
+        builder: &mut ScriptBuilder,
+        expected_sha_outputs: &[u8; 32],
+        expected_template_hash: &[u8; 32],
+    ) {
+        // Stack: [version, lock_time, input_count, sha_sequences, output_count, sha_outputs, input_index]
+        // Stash input_index on altstack
+        builder.op_toaltstack();
+
+        // Stack top: sha_outputs
+        builder.op_dup();
+        builder.push_slice(expected_sha_outputs);
+        builder.op_equalverify();
+
+        // Restore input_index from altstack
+        builder.op_fromaltstack();
+
+        // Concatenate and verify template hash
+        for _ in 0..6 {
+            builder.op_cat();
+        }
+        builder.op_sha256();
+        builder.push_slice(expected_template_hash);
+        builder.op_equal();
+    }
+
+    /// Prepares a witness vector for executing a CTV spending script
+    pub fn create_witness(template: &CtvTemplate) -> Vec<Vec<u8>> {
+        template.to_witness_chunks()
+    }
+}
+
+/// CTV-based Congestion Tree / Payment Tree node
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CtvTreeNode {
+    pub template: CtvTemplate,
+    pub template_hash: [u8; 32],
+    pub script: Vec<u8>,
+    pub tx: Transaction,
+}
+
+/// Generator for off-chain CTV payment trees (e.g. Ark-style settlements, channel factories)
+pub struct CtvCongestionTree;
+
+impl CtvCongestionTree {
+    /// Builds a 1-to-2 binary split transaction spending an input UTXO under CTV covenant
+    pub fn build_binary_split(
+        input_utxo: OutPoint,
+        input_value: u64,
+        fee_satoshis: u64,
+        child_spk_a: Vec<u8>,
+        child_spk_b: Vec<u8>,
+    ) -> CtvTreeNode {
+        let net_value = input_value.saturating_sub(fee_satoshis);
+        let val_a = net_value / 2;
+        let val_b = net_value - val_a;
+
+        let tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            inputs: vec![TxIn::new_taproot(input_utxo)],
+            outputs: vec![
+                TxOut::new(val_a, child_spk_a),
+                TxOut::new(val_b, child_spk_b),
+            ],
+            witnesses: vec![Witness::default()],
+        };
+
+        let template = CtvTemplate::from_tx(&tx, 0);
+        let template_hash = template.compute_template_hash();
+
+        let mut builder = ScriptBuilder::new();
+        CtvScript::emit_ctv_verifier(&mut builder, &template_hash);
+        let script = builder.to_bytes();
+
+        CtvTreeNode {
+            template,
+            template_hash,
+            script,
+            tx,
+        }
+    }
+}
+
 /// Formatter for Bitcoin Core / Bitcoin Inquisition RPC `testmempoolaccept`
 pub struct TestMempoolAccept;
 

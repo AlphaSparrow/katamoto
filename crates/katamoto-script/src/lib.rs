@@ -23,9 +23,10 @@ pub use ots::{
 };
 pub use tx::{
     compute_sha_amounts, compute_sha_outputs, compute_sha_prevouts, compute_sha_scriptpubkeys,
-    compute_sha_sequences, tagged_hash, write_varint, ConsensusError, CovenantScript, OutPoint,
-    TaprootSighashBuilder, TaprootSighashPreimage, TaprootSighashType, TestMempoolAccept,
-    Transaction, TxIn, TxOut, Witness, MAX_STANDARD_TX_WEIGHT, SEQUENCE_FINAL,
+    compute_sha_sequences, tagged_hash, write_varint, ConsensusError, CovenantScript,
+    CtvCongestionTree, CtvScript, CtvTemplate, CtvTreeNode, OutPoint, TaprootSighashBuilder,
+    TaprootSighashPreimage, TaprootSighashType, TestMempoolAccept, Transaction, TxIn, TxOut,
+    Witness, MAX_STANDARD_TX_WEIGHT, SEQUENCE_FINAL,
 };
 pub use vm::{
     ExecutionStats, OpcodeExecutionTrace, ScriptProfile, StackItem, StackWatermarkConfig, Vm,
@@ -647,6 +648,118 @@ mod tests {
         let witness = WotsStateTransitionCommitment::create_witness(&sig);
         let mut vm = Vm::with_witness(witness);
         let ok = vm.execute(builder.as_bytes()).expect("State transition script failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+    }
+
+    #[test]
+    fn test_bip119_ctv_emulation_verifier() {
+        let input_utxo = OutPoint::new([0xaa; 32], 0);
+        let tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            inputs: vec![TxIn::new_taproot(input_utxo)],
+            outputs: vec![
+                TxOut::new(50_000, vec![0x51, 0x20, 0x11, 0x22]),
+                TxOut::new(49_000, vec![0x51, 0x20, 0x33, 0x44]),
+            ],
+            witnesses: vec![Witness::default()],
+        };
+
+        let template = CtvTemplate::from_tx(&tx, 0);
+        let template_hash = template.compute_template_hash();
+
+        let mut builder = ScriptBuilder::new();
+        CtvScript::emit_ctv_verifier(&mut builder, &template_hash);
+
+        let witness = CtvScript::create_witness(&template);
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(builder.as_bytes()).expect("CTV script execution failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+    }
+
+    #[test]
+    fn test_bip119_ctv_tampered_witness_fails() {
+        let input_utxo = OutPoint::new([0xbb; 32], 1);
+        let tx = Transaction {
+            version: 2,
+            lock_time: 0,
+            inputs: vec![TxIn::new_taproot(input_utxo)],
+            outputs: vec![TxOut::new(100_000, vec![0x51, 0x20, 0x55, 0x66])],
+            witnesses: vec![Witness::default()],
+        };
+
+        let template = CtvTemplate::from_tx(&tx, 0);
+        let template_hash = template.compute_template_hash();
+
+        let mut builder = ScriptBuilder::new();
+        CtvScript::emit_ctv_verifier(&mut builder, &template_hash);
+
+        // Tamper with the sha_outputs element (index 5) in the witness stack
+        let mut witness = CtvScript::create_witness(&template);
+        witness[5][0] ^= 0xff; // Flip bits in sha_outputs
+
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(builder.as_bytes()).expect("VM execution should terminate");
+        // Script should evaluate to false because hash mismatch results in OP_EQUAL pushing false
+        assert!(!ok);
+    }
+
+    #[test]
+    fn test_bip119_ctv_with_output_assertion() {
+        let input_utxo = OutPoint::new([0xcc; 32], 2);
+        let tx = Transaction {
+            version: 2,
+            lock_time: 1234,
+            inputs: vec![TxIn::new_taproot(input_utxo)],
+            outputs: vec![
+                TxOut::new(75_000, vec![0x51, 0x20, 0x77, 0x88]),
+                TxOut::new(24_000, vec![0x51, 0x20, 0x99, 0x00]),
+            ],
+            witnesses: vec![Witness::default()],
+        };
+
+        let template = CtvTemplate::from_tx(&tx, 0);
+        let template_hash = template.compute_template_hash();
+
+        let mut builder = ScriptBuilder::new();
+        CtvScript::emit_ctv_with_output_assertion(
+            &mut builder,
+            &template.sha_outputs,
+            &template_hash,
+        );
+
+        let witness = CtvScript::create_witness(&template);
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(builder.as_bytes()).expect("CTV output assertion script failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+    }
+
+    #[test]
+    fn test_ctv_congestion_tree_binary_split() {
+        let root_utxo = OutPoint::new([0xdd; 32], 0);
+        let child_a = vec![0x51, 0x20, 0xaa, 0xbb];
+        let child_b = vec![0x51, 0x20, 0xcc, 0xdd];
+
+        let node = CtvCongestionTree::build_binary_split(
+            root_utxo,
+            1_000_000,
+            1_000,
+            child_a.clone(),
+            child_b.clone(),
+        );
+
+        assert_eq!(node.tx.outputs.len(), 2);
+        assert_eq!(node.tx.outputs[0].value, 499_500);
+        assert_eq!(node.tx.outputs[1].value, 499_500);
+        assert!(node.tx.validate_consensus_limits().is_ok());
+
+        // Verify that node's script executes correctly with the generated template witness
+        let witness = CtvScript::create_witness(&node.template);
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(&node.script).expect("Congestion tree script execution failed");
         assert!(ok);
         assert_eq!(vm.stack().last().unwrap(), &[1]);
     }
