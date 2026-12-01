@@ -313,3 +313,82 @@ impl CircleScript {
         ]
     }
 }
+
+/// Circle STARK Coset Vanishing Polynomials over Mersenne-31 (Haböck, Levit, Papini 2024).
+///
+/// For a standard Circle coset domain `D = G_{2N} + <G_N>` of size `N = 2^log_size` (`log_size >= 2`),
+/// the vanishing polynomial `v_N(x)` is obtained by iterating the circle doubling map
+/// `pi(x) = 2x^2 - 1` exactly `log_size - 1` times.
+/// Every point `(x, y) in D` satisfies `v_N(x) == 0 (mod M31_P)`.
+pub struct CircleVanishingPoly;
+
+impl CircleVanishingPoly {
+    /// Applies one circle-doubling step on the x-coordinate: `pi(x) = 2x^2 - 1 mod M31_P`.
+    #[inline]
+    pub fn doubling_map(x: M31) -> M31 {
+        let two = M31::new(2);
+        (two * x * x) - M31::ONE
+    }
+
+    /// Evaluates the vanishing polynomial `v_N(x)` of `CircleDomain::coset(log_size)` at `point`.
+    /// Requires `log_size >= 2`.
+    pub fn eval_coset_vanishing(point: CirclePoint, log_size: usize) -> M31 {
+        assert!(log_size >= 2, "Coset vanishing polynomial requires log_size >= 2");
+        let mut x = point.x;
+        for _ in 0..(log_size - 1) {
+            x = Self::doubling_map(x);
+        }
+        x
+    }
+
+    /// Evaluates twin-point interpolation at `(x, y)` and `(x, -y)`:
+    ///   f_even = (f(x, y) + f(x, -y)) / 2
+    ///   f_odd  = (f(x, y) - f(x, -y)) / (2y)
+    ///   f_fold = f_even + alpha * f_odd
+    pub fn twin_fold(f_pos: M31, f_neg: M31, y: M31, alpha: M31) -> M31 {
+        let two_inv = M31::new(2).inv().unwrap();
+        let two_y_inv = (M31::new(2) * y).inv().expect("y cannot be zero on coset");
+        let f_even = (f_pos + f_neg) * two_inv;
+        let f_odd = (f_pos - f_neg) * two_y_inv;
+        f_even + (alpha * f_odd)
+    }
+}
+
+/// Bitcoin Script Gadgets for Circle Vanishing Polynomials and Twin-Point Folding.
+pub struct CircleVanishingScript;
+
+impl CircleVanishingScript {
+    /// Emits Bitcoin Script verifying one circle-doubling step `x_next == 2 * x_sq - 1 mod M31_P`
+    /// given a witness-supplied `x_sq = x^2 mod M31_P`.
+    ///
+    /// Stack before: `[..., x_next, x_sq]`
+    /// Stack after:  `[..., 1]` (or fails via `OP_EQUALVERIFY`)
+    pub fn emit_doubling_step_verify(builder: &mut ScriptBuilder) {
+        // Stack: [x_next, x_sq]
+        builder.op_dup(); // [x_next, x_sq, x_sq]
+        M31Script::emit_add(builder); // [x_next, 2*x_sq mod P]
+        builder.push_int(1); // [x_next, 2*x_sq, 1]
+        M31Script::emit_sub(builder); // [x_next, (2*x_sq - 1) mod P]
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits Bitcoin Script verifying a linearized twin-point fold:
+    ///   2 * y * f_fold == y * (f_pos + f_neg) + alpha * (f_pos - f_neg)  (mod M31_P)
+    /// using witness-supplied products `lhs = 2*y*f_fold`, `t1 = y*(f_pos+f_neg)`, `t2 = alpha*(f_pos-f_neg)`.
+    ///
+    /// Stack before: `[..., lhs, t1, t2]`
+    /// Stack after:  `[..., 1]`
+    pub fn emit_twin_fold_linear_verify(builder: &mut ScriptBuilder) {
+        M31Script::emit_add(builder);
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Prepares witness for `emit_doubling_step_verify`.
+    pub fn create_doubling_witness(x: M31) -> Vec<Vec<u8>> {
+        let x_sq = x * x;
+        let x_next = CircleVanishingPoly::doubling_map(x);
+        vec![encode_num(x_next.as_i64()), encode_num(x_sq.as_i64())]
+    }
+}

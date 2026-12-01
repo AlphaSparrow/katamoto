@@ -6,7 +6,7 @@ pub mod qm31;
 
 pub use circle::{
     circle_half_point, circle_subgroup_generator, m31_sqrt, CircleDomain, CirclePoint,
-    CircleScript,
+    CircleScript, CircleVanishingPoly, CircleVanishingScript,
 };
 pub use fft::{bit_reverse_index, bit_reverse_permute, circle_fft, circle_ifft};
 pub use m31::{M31Script, M31, M31_P};
@@ -411,5 +411,57 @@ mod tests {
         // Zero element error handling
         let q_zero = vec![QM31::from_u32(1, 2, 3, 4), QM31::ZERO];
         assert!(QM31::batch_inv(&q_zero).is_none());
+    }
+
+    #[test]
+    fn test_circle_coset_vanishing_polynomial_and_script() {
+        for log_size in 2..=5 {
+            let coset = CircleDomain::coset(log_size);
+            for pt in &coset.points {
+                let val = CircleVanishingPoly::eval_coset_vanishing(*pt, log_size);
+                assert_eq!(
+                    val, M31::ZERO,
+                    "Vanishing poly must be 0 on coset of log_size {}",
+                    log_size
+                );
+            }
+
+            // A point from a larger coset should not vanish on the smaller coset
+            let outer = CircleDomain::coset(log_size + 1);
+            let outside_val = CircleVanishingPoly::eval_coset_vanishing(outer.points[0], log_size);
+            assert_ne!(outside_val, M31::ZERO);
+        }
+
+        // Verify doubling step in Bitcoin Script VM
+        let p = circle_subgroup_generator(4);
+        let mut builder = ScriptBuilder::new();
+        CircleVanishingScript::emit_doubling_step_verify(&mut builder);
+
+        let witness = CircleVanishingScript::create_doubling_witness(p.x);
+        let mut vm = Vm::with_witness(witness);
+        let ok = vm.execute(builder.as_bytes()).expect("Doubling step script failed");
+        assert!(ok);
+        assert_eq!(vm.stack().last().unwrap(), &[1]);
+
+        // Verify twin-point folding consistency
+        let f_pos = M31::new(12345);
+        let f_neg = M31::new(67890);
+        let alpha = M31::new(42);
+        let f_fold = CircleVanishingPoly::twin_fold(f_pos, f_neg, p.y, alpha);
+
+        let lhs = M31::new(2) * p.y * f_fold;
+        let t1 = p.y * (f_pos + f_neg);
+        let t2 = alpha * (f_pos - f_neg);
+        assert_eq!(lhs, t1 + t2);
+
+        let mut fold_builder = ScriptBuilder::new();
+        CircleVanishingScript::emit_twin_fold_linear_verify(&mut fold_builder);
+        let fold_wit = vec![
+            encode_num(lhs.as_i64()),
+            encode_num(t1.as_i64()),
+            encode_num(t2.as_i64()),
+        ];
+        let mut vm_fold = Vm::with_witness(fold_wit);
+        assert!(vm_fold.execute(fold_builder.as_bytes()).expect("Twin fold failed"));
     }
 }
