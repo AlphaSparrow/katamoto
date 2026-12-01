@@ -1,4 +1,4 @@
-use katamoto_field::M31;
+use katamoto_field::{M31, QM31};
 use katamoto_script::ScriptBuilder;
 use sha2::{Digest, Sha256};
 
@@ -60,6 +60,15 @@ impl Transcript {
         let challenge = M31::new(val as u64);
 
         (challenge, prefix, suffix)
+    }
+
+    /// Squeezes a 124-bit quartic extension challenge `QM31` from the transcript.
+    pub fn squeeze_qm31_challenge(&mut self) -> QM31 {
+        let (c0, _, _) = self.squeeze_m31_challenge();
+        let (c1, _, _) = self.squeeze_m31_challenge();
+        let (c2, _, _) = self.squeeze_m31_challenge();
+        let (c3, _, _) = self.squeeze_m31_challenge();
+        QM31::from_m31(c0, c1, c2, c3)
     }
 
     /// Checks whether SHA256(state || nonce.to_le_bytes()) satisfies the Proof of Work difficulty.
@@ -155,7 +164,10 @@ impl TranscriptScript {
         // If rem_bits == 0: [hash_suffix, nonce_8B]
         // If rem_bits > 0:  [hash_suffix, partial_byte_1B, nonce_8B]
 
-        // 1. Hash state || nonce
+        // 1. Enforce nonce is strictly 8 bytes, then hash state || nonce
+        builder.op_size();
+        builder.push_int(8);
+        builder.op_equalverify();
         builder.push_slice(expected_state);
         builder.op_swap();
         builder.op_cat();
@@ -165,9 +177,15 @@ impl TranscriptScript {
         // 2. Reconstruct hash with leading zero bits
         if rem_bits > 0 {
             let limit = 1i64 << (8 - rem_bits);
+            // Enforce partial_byte is strictly 1 byte and 0 <= partial_byte < limit
+            // (prevents empty-vec bypass and negative ScriptNum 0x80..0xff bypass)
+            builder.op_size();
+            builder.push_int(1);
+            builder.op_equalverify();
             builder.op_dup();
+            builder.push_int(0);
             builder.push_int(limit);
-            builder.op_less_than();
+            builder.op_within();
             builder.op_verify();
 
             builder.op_swap();

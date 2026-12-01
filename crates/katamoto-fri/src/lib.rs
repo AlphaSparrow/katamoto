@@ -396,6 +396,29 @@ mod tests {
         let mut vm_12 = Vm::with_witness(witness_12);
         let ok_12 = vm_12.execute(builder_12.as_bytes()).expect("PoW 12-bit verification failed");
         assert!(ok_12);
+
+        // 3. Soundness regression: empty partial_byte bypass & negative 0x80..0xff byte must fail
+        let bad_nonce = 0u64;
+        let mut bad_hasher = Sha256::new();
+        bad_hasher.update(state);
+        bad_hasher.update(bad_nonce.to_le_bytes());
+        let bad_hash = bad_hasher.finalize();
+        // Attempt empty partial_byte bypass with full suffix
+        let bypass_witness = vec![
+            bad_hash[1..].to_vec(),
+            vec![],
+            bad_nonce.to_le_bytes().to_vec(),
+        ];
+        let mut vm_bypass = Vm::with_witness(bypass_witness);
+        assert!(
+            vm_bypass.execute(builder_12.as_bytes()).is_err(),
+            "Empty partial_byte PoW bypass must be rejected"
+        );
+
+        // 4. QM31 challenge squeezing determinism
+        let mut t1 = Transcript::new();
+        let mut t2 = Transcript::new();
+        assert_eq!(t1.squeeze_qm31_challenge(), t2.squeeze_qm31_challenge());
     }
 
     #[test]
