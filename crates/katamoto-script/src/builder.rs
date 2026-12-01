@@ -270,6 +270,16 @@ impl ScriptBuilder {
     pub fn optimize(&self) -> (Self, OptimizationReport) {
         ScriptOptimizer::optimize(self)
     }
+
+    /// Checks whether the compiled script fits within the 520-byte standard TapLeaf budget.
+    pub fn check_consensus_leaf_limit(&self) -> Result<usize, usize> {
+        let len = self.bytes.len();
+        if len <= 520 {
+            Ok(len)
+        } else {
+            Err(len)
+        }
+    }
 }
 
 /// Intermediate Representation (IR) operation
@@ -293,6 +303,19 @@ pub struct OptimizationReport {
     pub arithmetic_cancels_removed: usize,
     pub stack_identities_applied: usize,
     pub constant_folds_applied: usize,
+    pub verify_fusions_applied: usize,
+}
+
+impl OptimizationReport {
+    /// Returns percentage of script bytes saved by the optimizer.
+    pub fn byte_savings_percent(&self) -> f64 {
+        if self.original_bytes == 0 {
+            return 0.0;
+        }
+        ((self.original_bytes.saturating_sub(self.optimized_bytes)) as f64
+            / self.original_bytes as f64)
+            * 100.0
+    }
 }
 
 fn is_push_zero(op: &ScriptOp) -> bool {
@@ -438,6 +461,37 @@ impl ScriptOptimizer {
                         (ScriptOp::Op(Opcode::OpNot), ScriptOp::Op(Opcode::OpNot)) => {
                             report.constant_folds_applied += 1;
                             next_ir.push(ScriptOp::Op(Opcode::Op0NotEqual));
+                            i += 2;
+                            changed = true;
+                            continue;
+                        }
+                        // OP_EQUAL OP_VERIFY => OP_EQUALVERIFY
+                        (ScriptOp::Op(Opcode::OpEqual), ScriptOp::Op(Opcode::OpVerify)) => {
+                            report.verify_fusions_applied += 1;
+                            next_ir.push(ScriptOp::Op(Opcode::OpEqualVerify));
+                            i += 2;
+                            changed = true;
+                            continue;
+                        }
+                        // OP_NUMEQUAL OP_VERIFY => OP_NUMEQUALVERIFY
+                        (ScriptOp::Op(Opcode::OpNumEqual), ScriptOp::Op(Opcode::OpVerify)) => {
+                            report.verify_fusions_applied += 1;
+                            next_ir.push(ScriptOp::Op(Opcode::OpNumEqualVerify));
+                            i += 2;
+                            changed = true;
+                            continue;
+                        }
+                        // OP_CHECKSIG OP_VERIFY => OP_CHECKSIGVERIFY
+                        (ScriptOp::Op(Opcode::OpCheckSig), ScriptOp::Op(Opcode::OpVerify)) => {
+                            report.verify_fusions_applied += 1;
+                            next_ir.push(ScriptOp::Op(Opcode::OpCheckSigVerify));
+                            i += 2;
+                            changed = true;
+                            continue;
+                        }
+                        // OP_DUP OP_NIP => identity, eliminated
+                        (ScriptOp::Op(Opcode::OpDup), ScriptOp::Op(Opcode::OpNip)) => {
+                            report.dup_drops_removed += 1;
                             i += 2;
                             changed = true;
                             continue;

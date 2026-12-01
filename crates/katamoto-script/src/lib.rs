@@ -765,6 +765,35 @@ mod tests {
         assert!(ok);
         assert_eq!(vm.stack().last().unwrap(), &[1]);
     }
+
+    #[test]
+    fn test_script_optimizer_verify_fusion_and_dup_nip_passes() {
+        let mut b = ScriptBuilder::new();
+        b.push_int(42);
+        b.op_dup();
+        b.op_nip(); // eliminated
+        b.push_int(42);
+        b.op_num_equal();
+        b.op_verify(); // fused to OP_NUMEQUALVERIFY
+        b.push_slice(b"abc");
+        b.push_slice(b"abc");
+        b.op_equal();
+        b.op_verify(); // fused to OP_EQUALVERIFY
+        b.push_int(1);
+
+        let (opt, report) = b.optimize();
+        assert_eq!(report.dup_drops_removed, 1);
+        assert_eq!(report.verify_fusions_applied, 2);
+        assert!(report.byte_savings_percent() > 0.0);
+        assert!(opt.check_consensus_leaf_limit().is_ok());
+
+        // Semantic equivalence in VM
+        let mut vm_orig = Vm::new();
+        let mut vm_opt = Vm::new();
+        assert!(vm_orig.execute(b.as_bytes()).unwrap());
+        assert!(vm_opt.execute(opt.as_bytes()).unwrap());
+        assert_eq!(vm_orig.stack(), vm_opt.stack());
+    }
 }
 
 
