@@ -17,6 +17,12 @@ pub enum RiscvOpcode {
     Slt = 10,
     Sltu = 11,
     Slti = 12,
+    Sll = 13,
+    Srl = 14,
+    Blt = 15,
+    Bge = 16,
+    Lui = 17,
+    Auipc = 18,
 }
 
 impl RiscvOpcode {
@@ -35,6 +41,12 @@ impl RiscvOpcode {
             10 => Some(Self::Slt),
             11 => Some(Self::Sltu),
             12 => Some(Self::Slti),
+            13 => Some(Self::Sll),
+            14 => Some(Self::Srl),
+            15 => Some(Self::Blt),
+            16 => Some(Self::Bge),
+            17 => Some(Self::Lui),
+            18 => Some(Self::Auipc),
             _ => None,
         }
     }
@@ -134,6 +146,38 @@ impl RiscvStep {
             RiscvOpcode::Slti => {
                 let is_lt = (self.rs1_val as i32) < self.imm;
                 self.rd_val == (if is_lt { 1 } else { 0 }) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Sll => {
+                let shamt = self.rs2_val & 0x1f;
+                self.rd_val == self.rs1_val.wrapping_shl(shamt) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Srl => {
+                let shamt = self.rs2_val & 0x1f;
+                self.rd_val == self.rs1_val.wrapping_shr(shamt) && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Blt => {
+                let target = (self.pc_curr as i64 + self.imm as i64) as u32;
+                if (self.rs1_val as i32) < (self.rs2_val as i32) {
+                    self.pc_next == target
+                } else {
+                    self.pc_next == self.pc_curr + 4
+                }
+            }
+            RiscvOpcode::Bge => {
+                let target = (self.pc_curr as i64 + self.imm as i64) as u32;
+                if (self.rs1_val as i32) >= (self.rs2_val as i32) {
+                    self.pc_next == target
+                } else {
+                    self.pc_next == self.pc_curr + 4
+                }
+            }
+            RiscvOpcode::Lui => {
+                let upper = (self.imm as u32) & 0xffff_f000;
+                self.rd_val == upper && self.pc_next == self.pc_curr + 4
+            }
+            RiscvOpcode::Auipc => {
+                let upper = (self.imm as u32) & 0xffff_f000;
+                self.rd_val == self.pc_curr.wrapping_add(upper) && self.pc_next == self.pc_curr + 4
             }
         }
     }
@@ -484,6 +528,98 @@ impl RiscvScript {
             katamoto_script::builder::encode_num(step.rd_val as i64),
             katamoto_script::builder::encode_num(step.imm as i64),
             katamoto_script::builder::encode_num(step.rs1_val as i64),
+        ]
+    }
+
+    /// Emits script that verifies a BLT (Branch if Less Than, Signed) instruction step:
+    /// - If `rs1_val < rs2_val`, `pc_next == pc_curr + imm`
+    /// - Else, `pc_next == pc_curr + 4`
+    ///
+    /// Expected Witness Stack: `[imm, pc_next, pc_curr, rs2_val, rs1_val]`
+    pub fn emit_blt_step_verifier(builder: &mut ScriptBuilder) {
+        builder.op_swap(); // [imm, pc_next, pc_curr, rs1_val, rs2_val]
+        builder.op_less_than(); // [imm, pc_next, pc_curr, (rs1 < rs2)]
+        builder.op_if();
+        builder.op_rot();
+        builder.op_add();
+        builder.op_else();
+        builder.op_rot();
+        builder.op_drop();
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_endif();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits script that verifies a BGE (Branch if Greater Than or Equal, Signed) instruction step:
+    /// - If `rs1_val >= rs2_val`, `pc_next == pc_curr + imm`
+    /// - Else, `pc_next == pc_curr + 4`
+    ///
+    /// Expected Witness Stack: `[imm, pc_next, pc_curr, rs2_val, rs1_val]`
+    pub fn emit_bge_step_verifier(builder: &mut ScriptBuilder) {
+        builder.op_swap(); // [imm, pc_next, pc_curr, rs1_val, rs2_val]
+        builder.op_greater_than_or_equal(); // [imm, pc_next, pc_curr, (rs1 >= rs2)]
+        builder.op_if();
+        builder.op_rot();
+        builder.op_add();
+        builder.op_else();
+        builder.op_rot();
+        builder.op_drop();
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_endif();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits script that verifies an LUI (Load Upper Immediate) instruction step:
+    /// Asserts `rd_val == upper_imm` and `pc_next == pc_curr + 4`.
+    ///
+    /// Expected Witness Stack: `[pc_next, pc_curr, rd_val, upper_imm]`
+    pub fn emit_lui_step_verifier(builder: &mut ScriptBuilder) {
+        builder.op_equalverify(); // asserts rd_val == upper_imm -> [pc_next, pc_curr]
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Emits script that verifies an AUIPC (Add Upper Immediate to PC) instruction step:
+    /// Asserts `rd_val == pc_curr + upper_imm` and `pc_next == pc_curr + 4`.
+    ///
+    /// Expected Witness Stack: `[pc_next, rd_val, upper_imm, pc_curr]`
+    pub fn emit_auipc_step_verifier(builder: &mut ScriptBuilder) {
+        builder.op_dup(); // [pc_next, rd_val, upper_imm, pc_curr, pc_curr]
+        builder.op_rot(); // [pc_next, rd_val, pc_curr, pc_curr, upper_imm]
+        builder.op_add(); // [pc_next, rd_val, pc_curr, (pc_curr + upper_imm)]
+        builder.op_rot(); // [pc_next, pc_curr, (pc_curr + upper_imm), rd_val]
+        builder.op_equalverify(); // [pc_next, pc_curr]
+        builder.push_int(4);
+        builder.op_add();
+        builder.op_equalverify();
+        builder.push_int(1);
+    }
+
+    /// Creates witness vector for LUI instruction verification
+    pub fn create_lui_witness(step: &RiscvStep) -> Vec<Vec<u8>> {
+        let upper = (step.imm as u32) & 0xffff_f000;
+        vec![
+            katamoto_script::builder::encode_num(step.pc_next as i64),
+            katamoto_script::builder::encode_num(step.pc_curr as i64),
+            katamoto_script::builder::encode_num(step.rd_val as i64),
+            katamoto_script::builder::encode_num((upper as i32) as i64),
+        ]
+    }
+
+    /// Creates witness vector for AUIPC instruction verification
+    pub fn create_auipc_witness(step: &RiscvStep) -> Vec<Vec<u8>> {
+        let upper = (step.imm as u32) & 0xffff_f000;
+        vec![
+            katamoto_script::builder::encode_num(step.pc_next as i64),
+            katamoto_script::builder::encode_num(step.rd_val as i64),
+            katamoto_script::builder::encode_num((upper as i32) as i64),
+            katamoto_script::builder::encode_num(step.pc_curr as i64),
         ]
     }
 }

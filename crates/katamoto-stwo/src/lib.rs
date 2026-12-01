@@ -880,6 +880,114 @@ mod tests {
             assert_eq!(vm.stack().last().unwrap(), &[1]);
         }
     }
+
+    #[test]
+    fn test_riscv_extended_shift_branch_and_upper_imm() {
+        use katamoto_script::{builder::encode_num, ScriptBuilder, Vm};
+        use riscv::{RiscvOpcode, RiscvScript, RiscvStep};
+
+        // 1. SLL & SRL semantics
+        let sll_step = RiscvStep {
+            pc_curr: 0x100,
+            pc_next: 0x104,
+            opcode: RiscvOpcode::Sll,
+            rs1_val: 0x0f,
+            rs2_val: 4,
+            rd_val: 0xf0,
+            imm: 0,
+        };
+        assert!(sll_step.is_valid());
+
+        let srl_step = RiscvStep {
+            pc_curr: 0x104,
+            pc_next: 0x108,
+            opcode: RiscvOpcode::Srl,
+            rs1_val: 0xf0,
+            rs2_val: 4,
+            rd_val: 0x0f,
+            imm: 0,
+        };
+        assert!(srl_step.is_valid());
+
+        // 2. BLT taken in Bitcoin Script VM
+        let blt_step = RiscvStep {
+            pc_curr: 0x200,
+            pc_next: 0x210,
+            opcode: RiscvOpcode::Blt,
+            rs1_val: 10,
+            rs2_val: 25,
+            rd_val: 0,
+            imm: 16,
+        };
+        assert!(blt_step.is_valid());
+
+        let mut blt_builder = ScriptBuilder::new();
+        RiscvScript::emit_blt_step_verifier(&mut blt_builder);
+        let blt_wit = vec![
+            encode_num(blt_step.imm as i64),
+            encode_num(blt_step.pc_next as i64),
+            encode_num(blt_step.pc_curr as i64),
+            encode_num(blt_step.rs2_val as i64),
+            encode_num(blt_step.rs1_val as i64),
+        ];
+        let mut vm_blt = Vm::with_witness(blt_wit);
+        assert!(vm_blt.execute(blt_builder.as_bytes()).expect("BLT script failed"));
+
+        // 3. BGE not taken in Bitcoin Script VM
+        let bge_step = RiscvStep {
+            pc_curr: 0x300,
+            pc_next: 0x304,
+            opcode: RiscvOpcode::Bge,
+            rs1_val: 5,
+            rs2_val: 20,
+            rd_val: 0,
+            imm: 32,
+        };
+        assert!(bge_step.is_valid());
+
+        let mut bge_builder = ScriptBuilder::new();
+        RiscvScript::emit_bge_step_verifier(&mut bge_builder);
+        let bge_wit = vec![
+            encode_num(bge_step.imm as i64),
+            encode_num(bge_step.pc_next as i64),
+            encode_num(bge_step.pc_curr as i64),
+            encode_num(bge_step.rs2_val as i64),
+            encode_num(bge_step.rs1_val as i64),
+        ];
+        let mut vm_bge = Vm::with_witness(bge_wit);
+        assert!(vm_bge.execute(bge_builder.as_bytes()).expect("BGE script failed"));
+
+        // 4. LUI & AUIPC in Bitcoin Script VM
+        let lui_step = RiscvStep {
+            pc_curr: 0x400,
+            pc_next: 0x404,
+            opcode: RiscvOpcode::Lui,
+            rs1_val: 0,
+            rs2_val: 0,
+            rd_val: 0x1234_5000,
+            imm: 0x1234_5000,
+        };
+        assert!(lui_step.is_valid());
+        let mut lui_builder = ScriptBuilder::new();
+        RiscvScript::emit_lui_step_verifier(&mut lui_builder);
+        let mut vm_lui = Vm::with_witness(RiscvScript::create_lui_witness(&lui_step));
+        assert!(vm_lui.execute(lui_builder.as_bytes()).expect("LUI script failed"));
+
+        let auipc_step = RiscvStep {
+            pc_curr: 0x404,
+            pc_next: 0x408,
+            opcode: RiscvOpcode::Auipc,
+            rs1_val: 0,
+            rs2_val: 0,
+            rd_val: 0x0001_0404,
+            imm: 0x0001_0000,
+        };
+        assert!(auipc_step.is_valid());
+        let mut auipc_builder = ScriptBuilder::new();
+        RiscvScript::emit_auipc_step_verifier(&mut auipc_builder);
+        let mut vm_auipc = Vm::with_witness(RiscvScript::create_auipc_witness(&auipc_step));
+        assert!(vm_auipc.execute(auipc_builder.as_bytes()).expect("AUIPC script failed"));
+    }
 }
 
 
