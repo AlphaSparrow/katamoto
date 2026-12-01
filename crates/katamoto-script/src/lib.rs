@@ -2,11 +2,13 @@ pub mod bitwise;
 pub mod builder;
 pub mod opcodes;
 pub mod ots;
+pub mod tagged_hash;
 pub mod tx;
 pub mod vault;
 pub mod vm;
 
 pub use bitwise::{BitwiseLookupTable, BitwiseScript};
+pub use tagged_hash::{TaggedHashScript, TaprootTweakScript};
 pub use vault::{PactVault, PactVaultSpends};
 
 pub use builder::{
