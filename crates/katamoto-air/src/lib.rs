@@ -10,9 +10,9 @@ pub use bisection::{
     WotsDisputeResolution,
 };
 pub use constraints::{
-    BoundaryConstraint, FibonacciTransition, LogUpScript, LogUpStep, LogUpTable,
-    MemoryAccessRecord, MemoryConsistencyVerifier, MemoryLogUpStep, MultiTableLogUpStep,
-    RegisterAccessRecord, RegisterPermutationArgument,
+    BoundaryConstraint, FibonacciTransition, GrandProductPermutation, GrandProductStep,
+    LogUpScript, LogUpStep, LogUpTable, MemoryAccessRecord, MemoryConsistencyVerifier,
+    MemoryLogUpStep, MultiTableLogUpStep, RegisterAccessRecord, RegisterPermutationArgument,
 };
 pub use dsl::{
     constant, curr, next, AirDslError, AirSystem, BitwiseOpsGadget, Blake3RoundGadget, Cell,
@@ -768,6 +768,40 @@ mod tests {
 
         let sum = RegisterPermutationArgument::compute_telescoping_sum(&records, gamma, beta);
         assert_eq!(sum, katamoto_field::QM31::ZERO);
+    }
+
+    #[test]
+    fn test_grand_product_permutation_argument_and_vm() {
+        let source = vec![M31::new(10), M31::new(20), M31::new(30), M31::new(40)];
+        // Permutation: sigma = [2, 0, 3, 1], so target[i] = source[sigma[i]]
+        let sigma = vec![2, 0, 3, 1];
+        let target: Vec<M31> = sigma.iter().map(|&idx| source[idx]).collect();
+
+        let beta = katamoto_field::QM31::from_u32(7, 13, 19, 23);
+        let gamma = katamoto_field::QM31::from_u32(101, 202, 303, 404);
+
+        let steps = GrandProductPermutation::compute_trace(&source, &target, &sigma, beta, gamma);
+        assert!(GrandProductPermutation::verify_terminal(&steps));
+
+        // Verify each linearized QM31 step in Tapscript VM
+        let mut builder = ScriptBuilder::new();
+        LogUpScript::emit_qm31_verifier(&mut builder);
+
+        for step in &steps {
+            let (lhs, rhs) = step.decompose();
+            assert_eq!(lhs, rhs);
+            let wit = LogUpScript::create_qm31_witness(lhs, rhs);
+            let mut vm = Vm::with_witness(wit);
+            let ok = vm.execute(builder.as_bytes()).expect("GrandProduct QM31 check failed");
+            assert!(ok);
+        }
+
+        // Tampered target element must break terminal Z_N == 1
+        let mut bad_target = target.clone();
+        bad_target[1] = M31::new(9999);
+        let bad_steps =
+            GrandProductPermutation::compute_trace(&source, &bad_target, &sigma, beta, gamma);
+        assert!(!GrandProductPermutation::verify_terminal(&bad_steps));
     }
 }
 

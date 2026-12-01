@@ -576,3 +576,109 @@ impl RegisterPermutationArgument {
         accum
     }
 }
+
+/// Single step of a PLONKish / Circle STARK Grand-Product Permutation Argument over QM31:
+///   Z_{i+1} = Z_i * (f_i + beta * i + gamma) / (g_i + beta * sigma(i) + gamma)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrandProductStep {
+    pub prev_z: QM31,
+    pub curr_z: QM31,
+    pub f_val: M31,
+    pub g_val: M31,
+    pub index: M31,
+    pub permuted_index: M31,
+    pub beta: QM31,
+    pub gamma: QM31,
+}
+
+impl GrandProductStep {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        prev_z: QM31,
+        f_val: M31,
+        g_val: M31,
+        index: M31,
+        permuted_index: M31,
+        beta: QM31,
+        gamma: QM31,
+    ) -> Self {
+        let f_q = QM31::from_m31(f_val, M31::ZERO, M31::ZERO, M31::ZERO);
+        let g_q = QM31::from_m31(g_val, M31::ZERO, M31::ZERO, M31::ZERO);
+        let idx_q = QM31::from_m31(index, M31::ZERO, M31::ZERO, M31::ZERO);
+        let perm_q = QM31::from_m31(permuted_index, M31::ZERO, M31::ZERO, M31::ZERO);
+
+        let numer = f_q + (beta * idx_q) + gamma;
+        let denom = g_q + (beta * perm_q) + gamma;
+        let denom_inv = denom.inv().expect("Permutation denominator cannot be zero");
+        let curr_z = prev_z * numer * denom_inv;
+
+        Self {
+            prev_z,
+            curr_z,
+            f_val,
+            g_val,
+            index,
+            permuted_index,
+            beta,
+            gamma,
+        }
+    }
+
+    /// Linearizes the rational grand-product transition into a degree-2 polynomial equality:
+    ///   LHS = Z_{i+1} * (g_i + beta * sigma(i) + gamma)
+    ///   RHS = Z_i * (f_i + beta * i + gamma)
+    ///   LHS == RHS (over QM31)
+    pub fn decompose(&self) -> (QM31, QM31) {
+        let f_q = QM31::from_m31(self.f_val, M31::ZERO, M31::ZERO, M31::ZERO);
+        let g_q = QM31::from_m31(self.g_val, M31::ZERO, M31::ZERO, M31::ZERO);
+        let idx_q = QM31::from_m31(self.index, M31::ZERO, M31::ZERO, M31::ZERO);
+        let perm_q = QM31::from_m31(self.permuted_index, M31::ZERO, M31::ZERO, M31::ZERO);
+
+        let numer = f_q + (self.beta * idx_q) + self.gamma;
+        let denom = g_q + (self.beta * perm_q) + self.gamma;
+
+        (self.curr_z * denom, self.prev_z * numer)
+    }
+}
+
+/// Global Copy-Constraint Grand-Product Permutation Argument over QM31.
+pub struct GrandProductPermutation;
+
+impl GrandProductPermutation {
+    /// Builds the grand-product accumulator trace starting from `Z_0 = 1`.
+    pub fn compute_trace(
+        source: &[M31],
+        target: &[M31],
+        sigma: &[usize],
+        beta: QM31,
+        gamma: QM31,
+    ) -> Vec<GrandProductStep> {
+        assert_eq!(source.len(), target.len(), "Column lengths must match");
+        assert_eq!(source.len(), sigma.len(), "Permutation length must match");
+
+        let mut steps = Vec::with_capacity(source.len());
+        let mut z = QM31::ONE;
+        for i in 0..source.len() {
+            let step = GrandProductStep::new(
+                z,
+                source[i],
+                target[i],
+                M31::new(i as u64),
+                M31::new(sigma[i] as u64),
+                beta,
+                gamma,
+            );
+            z = step.curr_z;
+            steps.push(step);
+        }
+        steps
+    }
+
+    /// Returns `true` iff the terminal grand-product accumulator equals `QM31::ONE`.
+    pub fn verify_terminal(steps: &[GrandProductStep]) -> bool {
+        steps
+            .last()
+            .map(|s| s.curr_z == QM31::ONE)
+            .unwrap_or(false)
+    }
+}
