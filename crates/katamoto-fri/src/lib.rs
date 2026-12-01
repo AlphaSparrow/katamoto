@@ -2,6 +2,7 @@ pub mod batch_merkle;
 pub mod circle_folding;
 pub mod folding;
 pub mod merkle;
+pub mod poseidon2_merkle;
 pub mod quaternary_merkle;
 pub mod security;
 pub mod taproot;
@@ -17,6 +18,9 @@ pub use circle_folding::{
 };
 pub use folding::{FriQueryStep, FriRoundQuery, FriScript};
 pub use merkle::{hash_node, MerkleProof, MerkleScript, MerkleTree};
+pub use poseidon2_merkle::{
+    Poseidon2MerkleProof, Poseidon2MerkleScript, Poseidon2MerkleStep, Poseidon2MerkleTree,
+};
 pub use quaternary_merkle::{
     hash_4_nodes, QuaternaryMerkleProof, QuaternaryMerkleScript, QuaternaryMerkleStep,
     QuaternaryMerkleTree,
