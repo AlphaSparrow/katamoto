@@ -2,7 +2,7 @@
 
 **Zero-Knowledge STARK Verifier & Tapscript Compiler for Bitcoin**
 
-[![Build & Test](https://img.shields.io/badge/tests-148%2F148%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
+[![Build & Test](https://img.shields.io/badge/tests-160%2F160%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
 [![Rust](https://img.shields.io/badge/rust-2021-blue?style=flat-square)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![BIP-347](https://img.shields.io/badge/BIP--347-OP__CAT-success?style=flat-square)](https://github.com/bitcoin/bips/pull/1628)
@@ -125,11 +125,20 @@ Restoring `OP_MUL` (with 32-bit or 64-bit wide output $[L, H]$) radically transf
 git clone https://github.com/AlphaSparrow/katamoto.git
 cd katamoto
 
-# Run complete workspace test suite (148 tests across 6 crates)
+# Run complete workspace test suite (160 tests across 6 crates)
 cargo test --workspace
 
 # Run benchmarks and folding telemetry
 cargo run -p katamoto-cli -- bench
+
+# Grind Fiat-Shamir PoW nonce and verify in Bitcoin Script VM
+cargo run -p katamoto-cli -- pow-grind 12
+
+# Build Poseidon2-over-M31 algebraic Merkle tree and verify in VM
+cargo run -p katamoto-cli -- poseidon2-merkle 4
+
+# Audit Stwo proof structural integrity & compile batched FRI TapTree
+cargo run -p katamoto-cli -- stwo-audit
 
 # Explore multi-dimensional L1 settlement trade-offs and Pareto frontier
 cargo run -p katamoto-cli -- tradeoffs 96 4 16

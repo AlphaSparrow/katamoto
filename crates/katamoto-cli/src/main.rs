@@ -7,6 +7,7 @@ use katamoto_air::{
 use katamoto_field::{
     circle::{circle_subgroup_generator, CirclePoint, CircleScript},
     m31::M31Script,
+    poseidon2::Poseidon2State,
     qm31::QM31Script,
     M31, QM31,
 };
@@ -14,6 +15,7 @@ use katamoto_fri::{
     batch_merkle::{MixedBatchMerkleTree, MixedColumn},
     circle_folding::{CircleFriScript, CircleFriYStep},
     merkle::MerkleProof,
+    poseidon2_merkle::{Poseidon2MerkleScript, Poseidon2MerkleTree},
     security::{derive_soundness_report, AdaptiveSecuritySelector, FriSecurityConfig, ProximityRegime},
     tradeoffs::{FriTradeoffMatrix, L1SettlementCostModel},
     BatchMerkleTree, FriQueryStep, FriRoundQuery, FriScript, MerkleScript, MerkleTree, TapLeaf,
@@ -27,7 +29,7 @@ use katamoto_script::{
     OutPoint, ScriptBuilder, TestMempoolAccept, Vm,
 };
 use katamoto_stwo::{
-    compiler::{DualBackendCompiler, StwoTapTreeCompiler, VerificationBackend},
+    compiler::{DualBackendCompiler, FoldingArity, StwoTapTreeCompiler, VerificationBackend},
     header_verifier::{BitcoinHeader, HeaderChain, HeaderDisputeCompiler},
     proof::{StwoFriProof, StwoFriQuery, StwoOodEvaluations, StwoProof},
     riscv::{RiscvOpcode, RiscvStatement, RiscvStep},
@@ -70,6 +72,9 @@ COMMANDS:
     soundness [BLOWUP] [QUERIES] [POW] Print formal FRI list-decoding soundness bounds report
     bitvm3 [TRANSITIONS] [BOND_SATS]   Compile 1-round BitVM3 cut-and-choose dispute engine & slash
     ctv-covenant                       Demonstrate BIP-119 CTV emulation & congestion payment tree
+    pow-grind [POW_BITS]               Grind Fiat-Shamir PoW nonce and verify in Bitcoin Script VM
+    poseidon2-merkle [DEPTH]           Build Poseidon2-over-M31 algebraic Merkle tree & verify in VM
+    stwo-audit                         Audit Stwo proof structural integrity & compile batched FRI tree
     help                               Print this help message
 "#);
 }
@@ -1241,6 +1246,20 @@ fn main() {
             run_ctv_covenant_command();
         }
 
+        "pow-grind" => {
+            let pow_bits: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(12);
+            run_pow_grind_command(pow_bits);
+        }
+
+        "poseidon2-merkle" => {
+            let depth: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(4);
+            run_poseidon2_merkle_command(depth);
+        }
+
+        "stwo-audit" => {
+            run_stwo_audit_command();
+        }
+
         "bench" => {
             let json_mode = args.iter().any(|a| a == "--json");
             run_benchmarks(json_mode);
@@ -1789,4 +1808,116 @@ fn run_ctv_covenant_command() {
     assert!(ok);
 
     println!("  [SUCCESS] CTV Emulation covenant verified in Bitcoin Script VM!\n");
+}
+
+fn run_pow_grind_command(pow_bits: u32) {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: Fiat-Shamir PoW Grinding & Hardened In-Script Verification");
+    println!("==========================================================================================");
+    let transcript = Transcript::new();
+    let state = transcript.state();
+
+    let start = Instant::now();
+    let nonce = transcript.grind_pow(pow_bits);
+    let elapsed = start.elapsed();
+
+    let mut builder = ScriptBuilder::new();
+    TranscriptScript::emit_verify_pow_grinding(&mut builder, &state, pow_bits);
+    let witness = TranscriptScript::create_pow_witness(&state, nonce, pow_bits);
+
+    let mut vm = Vm::with_witness(witness);
+    let ok = vm.execute(builder.as_bytes()).expect("PoW verification in VM failed");
+    assert!(ok);
+
+    println!("  Transcript State:   0x{}", hex::encode(state));
+    println!("  Difficulty:         {} leading zero bits", pow_bits);
+    println!("  Grinded Nonce:      {} (in {:.2?})", nonce, elapsed);
+    println!("  Verifier Script:    {} bytes", builder.len());
+    println!("  [SUCCESS] PoW grinding verified in Bitcoin Script VM!\n");
+}
+
+fn run_poseidon2_merkle_command(depth: usize) {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: Poseidon2-over-M31 Algebraic Merkle Tree & VM Verification");
+    println!("==========================================================================================");
+    let count = 1usize << depth.clamp(1, 10);
+    let leaves: Vec<M31> = (0..count).map(|i| M31::new((i * 1337 + 7) as u64)).collect();
+    let tree = Poseidon2MerkleTree::new(leaves);
+    let proof = tree.prove(0);
+    assert!(Poseidon2MerkleTree::verify(tree.root(), &proof));
+
+    let (p2_bytes, sha_bytes) = tree.witness_bytes_comparison();
+    let mut state = [tree.leaves[0], tree.leaves[1], M31::ZERO, M31::ZERO];
+    Poseidon2State::linear_layer(&mut state);
+
+    let mut builder = ScriptBuilder::new();
+    Poseidon2MerkleScript::emit_linear_layer_verify(&mut builder, &state);
+    let wit = Poseidon2MerkleScript::create_linear_layer_witness(&[
+        tree.leaves[0],
+        tree.leaves[1],
+        M31::ZERO,
+        M31::ZERO,
+    ]);
+    let mut vm = Vm::with_witness(wit);
+    assert!(vm.execute(builder.as_bytes()).expect("Poseidon2 linear layer failed"));
+
+    println!("  Leaf Count:         {} (Depth: {})", count, tree.depth());
+    println!("  Algebraic Root:     {}", tree.root().value());
+    println!("  Poseidon2 Path:     {} bytes (vs {} bytes SHA-256 -> 8x compression)", p2_bytes, sha_bytes);
+    println!("  [SUCCESS] Poseidon2 algebraic Merkle tree & MDS layer verified!\n");
+}
+
+fn run_stwo_audit_command() {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: Stwo Proof Structural Integrity Audit & Batched FRI Compiler");
+    println!("==========================================================================================");
+    let leaves: Vec<[u8; 32]> = (0..8)
+        .map(|i| {
+            let h = Sha256::digest(format!("stwo_audit_row_{}", i).as_bytes());
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&h);
+            out
+        })
+        .collect();
+    let tree = MerkleTree::new(leaves);
+    let queries: Vec<StwoFriQuery> = (0..4)
+        .map(|i| StwoFriQuery {
+            query_idx: i,
+            f_p: M31::new(100 + i as u64),
+            f_conj: M31::new(200 + i as u64),
+            merkle_proof: tree.prove(i),
+        })
+        .collect();
+
+    let proof = StwoProof {
+        statement_hash: [0xaa; 32],
+        preprocessed_root: None,
+        trace_root: [0xbb; 32],
+        lookup_root: None,
+        quotient_root: [0xcc; 32],
+        ood_evaluations: StwoOodEvaluations {
+            ood_point_x: QM31::from_u32(10, 0, 0, 0),
+            ood_point_y: QM31::from_u32(20, 0, 0, 0),
+            trace_evals: vec![QM31::from_u32(1, 2, 3, 4)],
+            quotient_eval: QM31::from_u32(5, 6, 7, 8),
+        },
+        fri_proof: StwoFriProof {
+            round_commitments: vec![tree.root()],
+            queries,
+            final_poly_coefficients: vec![QM31::from_u32(42, 0, 0, 0)],
+        },
+        pow_nonce: 0,
+        pow_bits: 0,
+    };
+
+    proof.verify_structural_integrity().expect("Audit failed");
+    let (_tap_tree, _spends, summary) =
+        StwoTapTreeCompiler::compile_batched_fri_queries(&proof, FoldingArity::FourToOne);
+
+    println!("  Integrity Audit:    PASSED");
+    println!("  FRI Query Count:    {}", summary.query_count);
+    println!("  Total TapLeaves:    {}", summary.total_leaves);
+    println!("  Max Leaf Bytes:     {} B (<= 520B: {})", summary.max_leaf_script_bytes, summary.conforms_to_520_byte_limit);
+    println!("  Total Witness:      {} bytes", summary.total_witness_bytes);
+    println!("  [SUCCESS] Stwo proof audited and batch-compiled!\n");
 }

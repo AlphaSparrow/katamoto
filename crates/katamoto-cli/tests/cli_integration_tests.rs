@@ -504,3 +504,101 @@ fn test_cli_ctv_emulation_and_congestion_tree() {
     let ok = vm.execute(&node.script).expect("CTV emulation spend failed");
     assert!(ok);
 }
+
+#[test]
+fn test_cli_poseidon2_merkle_and_pow_grinding_in_vm() {
+    use katamoto_fri::{
+        poseidon2_merkle::{Poseidon2MerkleScript, Poseidon2MerkleTree},
+        Transcript, TranscriptScript,
+    };
+    use katamoto_script::ScriptBuilder;
+
+    let leaves: Vec<M31> = (0..16).map(|i| M31::new(i * 42 + 1)).collect();
+    let tree = Poseidon2MerkleTree::new(leaves);
+    let proof = tree.prove(5);
+    assert!(Poseidon2MerkleTree::verify(tree.root(), &proof));
+
+    let transcript = Transcript::new();
+    let nonce = transcript.grind_pow(12);
+    let mut b_pow = ScriptBuilder::new();
+    TranscriptScript::emit_verify_pow_grinding(&mut b_pow, &transcript.state(), 12);
+    let wit_pow = TranscriptScript::create_pow_witness(&transcript.state(), nonce, 12);
+    let mut vm_pow = Vm::with_witness(wit_pow);
+    assert!(vm_pow.execute(b_pow.as_bytes()).expect("PoW VM check failed"));
+
+    let mut state = [tree.leaves[0], tree.leaves[1], M31::ZERO, M31::ZERO];
+    katamoto_field::Poseidon2State::linear_layer(&mut state);
+    let mut b_p2 = ScriptBuilder::new();
+    Poseidon2MerkleScript::emit_linear_layer_verify(&mut b_p2, &state);
+    let wit_p2 = Poseidon2MerkleScript::create_linear_layer_witness(&[
+        tree.leaves[0],
+        tree.leaves[1],
+        M31::ZERO,
+        M31::ZERO,
+    ]);
+    let mut vm_p2 = Vm::with_witness(wit_p2);
+    assert!(vm_p2.execute(b_p2.as_bytes()).expect("Poseidon2 VM check failed"));
+}
+
+#[test]
+fn test_cli_stwo_audit_and_tagged_hash_tapleaf() {
+    use katamoto_fri::merkle::MerkleTree;
+    use katamoto_script::{ScriptBuilder, TaprootTweakScript};
+    use katamoto_stwo::compiler::FoldingArity;
+
+    let leaves: Vec<[u8; 32]> = (0..4)
+        .map(|i| {
+            let h = Sha256::digest(format!("row_{}", i).as_bytes());
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&h);
+            out
+        })
+        .collect();
+    let tree = MerkleTree::new(leaves);
+    let queries: Vec<StwoFriQuery> = (0..2)
+        .map(|i| StwoFriQuery {
+            query_idx: i,
+            f_p: M31::new(50 + i as u64),
+            f_conj: M31::new(60 + i as u64),
+            merkle_proof: tree.prove(i),
+        })
+        .collect();
+
+    let proof = StwoProof {
+        statement_hash: [0xaa; 32],
+        preprocessed_root: None,
+        trace_root: [0xbb; 32],
+        lookup_root: None,
+        quotient_root: [0xcc; 32],
+        ood_evaluations: StwoOodEvaluations {
+            ood_point_x: QM31::from_u32(10, 0, 0, 0),
+            ood_point_y: QM31::from_u32(20, 0, 0, 0),
+            trace_evals: vec![QM31::from_u32(1, 2, 3, 4)],
+            quotient_eval: QM31::from_u32(5, 6, 7, 8),
+        },
+        fri_proof: StwoFriProof {
+            round_commitments: vec![tree.root()],
+            queries,
+            final_poly_coefficients: vec![QM31::from_u32(42, 0, 0, 0)],
+        },
+        pow_nonce: 0,
+        pow_bits: 0,
+    };
+
+    assert!(proof.verify_structural_integrity().is_ok());
+    let (_tap_tree, spends, summary) =
+        katamoto_stwo::compiler::StwoTapTreeCompiler::compile_batched_fri_queries(
+            &proof,
+            FoldingArity::TwoToOne,
+        );
+    assert_eq!(summary.total_leaves, 2);
+
+    // Verify TapLeaf hash in Bitcoin Script VM
+    let leaf_script = &spends[0].leaf_script;
+    let header = TaprootTweakScript::encode_tapleaf_header(0xc0, leaf_script.len());
+    let mut b = ScriptBuilder::new();
+    TaprootTweakScript::emit_tap_leaf_hash(&mut b);
+    let mut vm = Vm::with_witness(vec![header, leaf_script.clone()]);
+    assert!(vm.execute(b.as_bytes()).expect("TapLeaf hash failed in VM"));
+    assert_eq!(vm.stack().last().unwrap().len(), 32);
+}
