@@ -268,6 +268,62 @@ impl StwoProof {
         let raw = std::fs::read(path)?;
         Self::from_bytes(&raw)
     }
+
+    /// Audits structural and cryptographic integrity of a deserialized Stwo proof:
+    /// - Ensures non-empty OOD trace evaluations and FRI round commitments/queries
+    /// - Verifies every FRI query's Merkle proof authenticates against `round_commitments[0]`
+    pub fn verify_structural_integrity(&self) -> Result<(), StwoProofError> {
+        if self.ood_evaluations.trace_evals.is_empty() {
+            return Err(StwoProofError::InvalidFormat(
+                "OOD trace_evals cannot be empty".to_string(),
+            ));
+        }
+        if self.fri_proof.round_commitments.is_empty() {
+            return Err(StwoProofError::InvalidFormat(
+                "FRI round_commitments cannot be empty".to_string(),
+            ));
+        }
+        if self.fri_proof.queries.is_empty() {
+            return Err(StwoProofError::InvalidFormat(
+                "FRI queries cannot be empty".to_string(),
+            ));
+        }
+        if self.fri_proof.final_poly_coefficients.is_empty() {
+            return Err(StwoProofError::InvalidFormat(
+                "FRI final_poly_coefficients cannot be empty".to_string(),
+            ));
+        }
+
+        let expected_root = self.fri_proof.round_commitments[0];
+        for (i, q) in self.fri_proof.queries.iter().enumerate() {
+            if q.merkle_proof.siblings.len() != q.merkle_proof.directions.len() {
+                return Err(StwoProofError::InvalidFormat(format!(
+                    "FRI query {} Merkle proof siblings/directions length mismatch",
+                    i
+                )));
+            }
+            let mut curr = q.merkle_proof.leaf;
+            for (sibling, &is_right) in q
+                .merkle_proof
+                .siblings
+                .iter()
+                .zip(q.merkle_proof.directions.iter())
+            {
+                curr = if is_right {
+                    katamoto_fri::merkle::hash_node(sibling, &curr)
+                } else {
+                    katamoto_fri::merkle::hash_node(&curr, sibling)
+                };
+            }
+            if curr != expected_root {
+                return Err(StwoProofError::InvalidFormat(format!(
+                    "FRI query {} Merkle proof failed authentication against round_commitments[0]",
+                    i
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

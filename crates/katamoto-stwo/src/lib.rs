@@ -988,6 +988,78 @@ mod tests {
         let mut vm_auipc = Vm::with_witness(RiscvScript::create_auipc_witness(&auipc_step));
         assert!(vm_auipc.execute(auipc_builder.as_bytes()).expect("AUIPC script failed"));
     }
+
+    #[test]
+    fn test_stwo_proof_structural_integrity_and_batch_fri_compile() {
+        use compiler::{BatchCompilationSummary, FoldingArity, StwoTapTreeCompiler};
+        use katamoto_field::{qm31::QM31, M31};
+        use katamoto_fri::merkle::MerkleTree;
+        use katamoto_script::Vm;
+        use proof::{StwoFriProof, StwoFriQuery, StwoOodEvaluations, StwoProof};
+        use sha2::{Digest, Sha256};
+
+        let leaves: Vec<[u8; 32]> = (0..8)
+            .map(|i| {
+                let h = Sha256::digest(format!("fri_row_{}", i).as_bytes());
+                let mut out = [0u8; 32];
+                out.copy_from_slice(&h);
+                out
+            })
+            .collect();
+        let tree = MerkleTree::new(leaves);
+        let root = tree.root();
+
+        let queries: Vec<StwoFriQuery> = (0..4)
+            .map(|i| StwoFriQuery {
+                query_idx: i,
+                f_p: M31::new(100 + i as u64),
+                f_conj: M31::new(200 + i as u64),
+                merkle_proof: tree.prove(i),
+            })
+            .collect();
+
+        let proof = StwoProof {
+            statement_hash: [0xaa; 32],
+            preprocessed_root: None,
+            trace_root: [0xbb; 32],
+            lookup_root: None,
+            quotient_root: [0xcc; 32],
+            ood_evaluations: StwoOodEvaluations {
+                ood_point_x: QM31::from_u32(10, 0, 0, 0),
+                ood_point_y: QM31::from_u32(20, 0, 0, 0),
+                trace_evals: vec![QM31::from_u32(1, 2, 3, 4)],
+                quotient_eval: QM31::from_u32(5, 6, 7, 8),
+            },
+            fri_proof: StwoFriProof {
+                round_commitments: vec![root],
+                queries,
+                final_poly_coefficients: vec![QM31::from_u32(42, 0, 0, 0)],
+            },
+            pow_nonce: 0,
+            pow_bits: 0,
+        };
+
+        // 1. Valid proof passes structural integrity audit
+        assert!(proof.verify_structural_integrity().is_ok());
+
+        // 2. Tampered Merkle root fails structural integrity audit
+        let mut bad_proof = proof.clone();
+        bad_proof.fri_proof.round_commitments[0][0] ^= 0xff;
+        assert!(bad_proof.verify_structural_integrity().is_err());
+
+        // 3. Batch compile all 4 FRI queries into a TapTree and execute in VM
+        let (tap_tree, spends, summary): (_, _, BatchCompilationSummary) =
+            StwoTapTreeCompiler::compile_batched_fri_queries(&proof, FoldingArity::FourToOne);
+        assert_eq!(summary.query_count, 4);
+        assert_eq!(summary.total_leaves, 4);
+        assert!(summary.conforms_to_520_byte_limit);
+        assert_eq!(tap_tree.leaves.len(), 4);
+
+        for spend in &spends {
+            let mut vm = Vm::with_witness(spend.witness_items.clone());
+            assert!(vm.execute(&spend.leaf_script).expect("Batched FRI spend failed"));
+        }
+    }
 }
 
 

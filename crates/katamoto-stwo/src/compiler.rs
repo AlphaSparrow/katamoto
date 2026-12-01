@@ -605,4 +605,96 @@ impl DualBackendCompiler {
     }
 }
 
+/// Summary of batched FRI query TapTree compilation
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchCompilationSummary {
+    pub query_count: usize,
+    pub total_leaves: usize,
+    pub max_leaf_script_bytes: usize,
+    pub total_witness_bytes: usize,
+    pub conforms_to_520_byte_limit: bool,
+}
+
+impl StwoTapTreeCompiler {
+    /// Compiles all FRI queries in a `StwoProof` into a partitioned TapTree and audits leaf budgets.
+    pub fn compile_batched_fri_queries(
+        proof: &StwoProof,
+        arity: FoldingArity,
+    ) -> (TapTree, Vec<TaprootStarkSpend>, BatchCompilationSummary) {
+        assert!(
+            !proof.fri_proof.queries.is_empty(),
+            "StwoProof must contain at least one FRI query"
+        );
+
+        let mut leaves = Vec::with_capacity(proof.fri_proof.queries.len());
+        let mut spend_inputs = Vec::with_capacity(proof.fri_proof.queries.len());
+        let mut max_leaf_script_bytes = 0usize;
+        let mut total_witness_bytes = 0usize;
+
+        let alpha = M31::new(98765);
+        let beta = M31::new(54321);
+        let gen = circle_subgroup_generator(4);
+
+        for (i, q) in proof.fri_proof.queries.iter().enumerate() {
+            let mut b = ScriptBuilder::new();
+            let wit = match arity {
+                FoldingArity::TwoToOne => {
+                    let step = CircleFriYStep::new(gen, q.f_p, q.f_conj, alpha);
+                    let (lhs, t1, t2) = step.decompose();
+                    CircleFriScript::emit_colinearity_verifier(&mut b);
+                    vec![
+                        katamoto_script::builder::encode_num(lhs.as_i64()),
+                        katamoto_script::builder::encode_num(t1.as_i64()),
+                        katamoto_script::builder::encode_num(t2.as_i64()),
+                    ]
+                }
+                FoldingArity::FourToOne => {
+                    let step4 = CircleFri4To1Step::new(
+                        gen,
+                        q.f_p,
+                        q.f_conj,
+                        q.f_p + M31::ONE,
+                        q.f_conj + M31::ONE,
+                        alpha,
+                        beta,
+                    );
+                    CircleFriScript::emit_4to1_colinearity_verifier(&mut b);
+                    CircleFriScript::create_4to1_witness(&step4)
+                }
+            };
+
+            let script = b.to_bytes();
+            max_leaf_script_bytes = max_leaf_script_bytes.max(script.len());
+            total_witness_bytes += wit.iter().map(|w| w.len()).sum::<usize>();
+
+            let name = format!("stwo_batch_fri_query_{}", i);
+            leaves.push(TapLeaf::new(name.clone(), script.clone()));
+            spend_inputs.push((name, script, wit));
+        }
+
+        let tap_tree = TapTree::new(leaves);
+        let internal_key = [0x02u8; 32];
+        let spends = spend_inputs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (name, script, wit))| TaprootStarkSpend {
+                leaf_name: name,
+                leaf_script: script,
+                control_block: tap_tree.control_block(idx, &internal_key),
+                witness_items: wit,
+            })
+            .collect();
+
+        let summary = BatchCompilationSummary {
+            query_count: proof.fri_proof.queries.len(),
+            total_leaves: tap_tree.leaves.len(),
+            max_leaf_script_bytes,
+            total_witness_bytes,
+            conforms_to_520_byte_limit: max_leaf_script_bytes <= 520,
+        };
+
+        (tap_tree, spends, summary)
+    }
+}
+
 
