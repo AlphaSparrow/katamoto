@@ -32,6 +32,7 @@ use katamoto_stwo::{
     compiler::{DualBackendCompiler, FoldingArity, StwoTapTreeCompiler, VerificationBackend},
     header_verifier::{BitcoinHeader, HeaderChain, HeaderDisputeCompiler},
     proof::{StwoFriProof, StwoFriQuery, StwoOodEvaluations, StwoProof},
+    quantum_escape::{QuantumEscapeCompiler, QuantumEscapeStatement},
     riscv::{RiscvOpcode, RiscvStatement, RiscvStep},
 };
 use sha2::{Digest, Sha256};
@@ -75,6 +76,8 @@ COMMANDS:
     pow-grind [POW_BITS]               Grind Fiat-Shamir PoW nonce and verify in Bitcoin Script VM
     poseidon2-merkle [DEPTH]           Build Poseidon2-over-M31 algebraic Merkle tree & verify in VM
     stwo-audit                         Audit Stwo proof structural integrity & compile batched FRI tree
+    bip360-p2mr                        Compile pure Post-Quantum BIP-360 P2MR vault & Grover PQ preset
+    quantum-escape                     Execute BIP-361 Quantum Escape Hatch seed-lifting migration
     help                               Print this help message
 "#);
 }
@@ -1260,6 +1263,14 @@ fn main() {
             run_stwo_audit_command();
         }
 
+        "bip360-p2mr" => {
+            run_bip360_p2mr_command();
+        }
+
+        "quantum-escape" => {
+            run_quantum_escape_command();
+        }
+
         "bench" => {
             let json_mode = args.iter().any(|a| a == "--json");
             run_benchmarks(json_mode);
@@ -1920,4 +1931,72 @@ fn run_stwo_audit_command() {
     println!("  Max Leaf Bytes:     {} B (<= 520B: {})", summary.max_leaf_script_bytes, summary.conforms_to_520_byte_limit);
     println!("  Total Witness:      {} bytes", summary.total_witness_bytes);
     println!("  [SUCCESS] Stwo proof audited and batch-compiled!\n");
+}
+
+fn run_bip360_p2mr_command() {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: BIP-360 Pay-to-Merkle-Root (P2MR) & Grover-Resistant 128-Bit PQ Soundness");
+    println!("==========================================================================================");
+    let seed = [0x55u8; 32];
+    let (_sk, wots_pk) = WotsM31Commitment::keygen(&seed, b"P2MR_VAULT");
+    let vault = PactVault::new([0x11u8; 32], &[0x42u8; 32], wots_pk, 144, 100_000_000);
+    let p2mr = vault.compile_p2mr_vault(777_777);
+
+    let pq_preset = FriSecurityConfig::PQ_128_ARITY4;
+    println!("  P2MR Witness v2:    0x{}", hex::encode(&p2mr.p2mr_script_pubkey));
+    println!("  P2MR Merkle Root:   0x{}", hex::encode(p2mr.merkle_root));
+    println!("  Control Block:      {} bytes (internal key stripped!)", p2mr.p2mr_control_block.len());
+    println!(
+        "  PQ Security Preset: {} (Classical: {}b -> Grover PQ: {}b, Compliant: {})",
+        pq_preset.label(),
+        pq_preset.effective_security_bits(),
+        pq_preset.post_quantum_effective_bits(),
+        pq_preset.is_post_quantum_128_compliant()
+    );
+    println!("  [SUCCESS] Zero elliptic curves, zero key-path Shor surface!\n");
+}
+
+fn run_quantum_escape_command() {
+    println!("\n==========================================================================================");
+    println!("  KATAMOTO: BIP-361 Quantum Escape Hatch (Seed-Lifting ZK Migration to BIP-360 P2MR)");
+    println!("==========================================================================================");
+    let seed_preimage = [0x42u8; 32];
+    let seed_commitment: [u8; 32] = Sha256::digest(seed_preimage).into();
+    let derivation_path_hash: [u8; 32] = Sha256::digest(b"m/86'/0'/0'/0/0").into();
+
+    let mut dest_spk = vec![0x52, 0x20];
+    dest_spk.extend_from_slice(&[0x99u8; 32]);
+
+    let stmt = QuantumEscapeStatement {
+        frozen_utxo: OutPoint::new([0xaa; 32], 0),
+        seed_commitment,
+        derivation_path_hash,
+        destination_p2mr_spk: dest_spk,
+        migration_satoshis: 99_990_000,
+    };
+
+    let (wots_sk, wots_pk) = WotsM31Commitment::keygen(&[0x77; 32], b"BIP361_ESCAPE");
+    let wots_sig = WotsM31Commitment::sign(&wots_sk, stmt.destination_auth_code());
+
+    let pkg = QuantumEscapeCompiler::compile(
+        &stmt,
+        &seed_preimage,
+        &wots_pk,
+        &wots_sig,
+        M31::new(12345),
+        M31::new(67890),
+        M31::new(42),
+    );
+
+    for spend in &pkg.spends {
+        let mut vm = Vm::with_witness(spend.witness_items.clone());
+        assert!(vm.execute(&spend.leaf_script).expect("Escape leaf failed in VM"));
+    }
+
+    let tx = QuantumEscapeCompiler::build_migration_tx(&stmt, &pkg.spends[0]);
+    println!("  Escape P2MR SPK:    0x{}", hex::encode(&pkg.p2mr_script_pubkey));
+    println!("  Binding Hash:       0x{}", hex::encode(pkg.binding_hash));
+    println!("  TapTree Leaves:     {} (all verified in Tapscript VM)", pkg.spends.len());
+    println!("  Migration TxID:     {} ({} vB)", tx.txid(), tx.vsize());
+    println!("  [SUCCESS] BIP-361 Quantum Escape Hatch executed without exposing ECDSA/Schnorr pubkeys!\n");
 }

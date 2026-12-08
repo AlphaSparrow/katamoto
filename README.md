@@ -2,7 +2,7 @@
 
 **Zero-Knowledge STARK Verifier & Tapscript Compiler for Bitcoin**
 
-[![Build & Test](https://img.shields.io/badge/tests-160%2F160%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
+[![Build & Test](https://img.shields.io/badge/tests-164%2F164%20passing-brightgreen?style=flat-square)](https://github.com/AlphaSparrow/katamoto)
 [![Rust](https://img.shields.io/badge/rust-2021-blue?style=flat-square)](https://www.rust-lang.org)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
 [![BIP-347](https://img.shields.io/badge/BIP--347-OP__CAT-success?style=flat-square)](https://github.com/bitcoin/bips/pull/1628)
@@ -29,7 +29,9 @@ Katamoto is a cryptographic execution engine and Tapscript compiler that compile
   * **Level 1**: Pinpoints a disputed execution statement out of $N$ aggregated claims via Merkle path isolation.
   * **Level 2**: Executes targeted state transition fraud, statement tamper, or algebraic FRI colinearity slashing ($lhs \ne t1 + t2$).
 * **ZeroSync Header Chain Light Client**: Verifies Bitcoin block headers, Median-Time-Past (MTP) consensus rules, and difficulty target retargeting in Tapscript.
-* **PactVault Post-Quantum Covenants**: Post-quantum recovery vaults combining classical Schnorr signatures with Winternitz OTS (WOTS) and CSV relative timelocks.
+* **PactVault Post-Quantum Covenants**: Post-quantum recovery vaults combining classical Schnorr signatures with Winternitz OTS (WOTS) and CSV relative timelocks, plus pure **BIP-360 Pay-to-Merkle-Root (P2MR)** compilation (`OP_2 <32B root>`) and canonical `BIP341_NUMS_POINT` key-path burning.
+* **BIP-361 Quantum Escape Hatch**: Zero-knowledge seed-lifting circuit (`QuantumEscapeCompiler`) enabling frozen legacy UTXOs to migrate to quantum-safe BIP-360 P2MR addresses via `OP_CAT` + `OP_SHA256`, Circle FRI traces, and W-OTS destination binding without exposing ECDSA/Schnorr public keys on-chain.
+* **Grover-Aware 128-Bit PQ Soundness**: Enforces post-quantum security margins (`PQ_128_ARITY4`, `PQ_128_ARITY8`) accounting for Grover's quadratic speedup on PoW grinding (`pow_bits / 2`) and SHA-256 preimage bounds.
 
 ---
 
@@ -125,8 +127,14 @@ Restoring `OP_MUL` (with 32-bit or 64-bit wide output $[L, H]$) radically transf
 git clone https://github.com/AlphaSparrow/katamoto.git
 cd katamoto
 
-# Run complete workspace test suite (160 tests across 6 crates)
+# Run complete workspace test suite (164 tests across 6 crates)
 cargo test --workspace
+
+# Compile pure Post-Quantum BIP-360 P2MR vault & Grover PQ preset
+cargo run -p katamoto-cli -- bip360-p2mr
+
+# Execute BIP-361 Quantum Escape Hatch seed-lifting migration in Tapscript VM
+cargo run -p katamoto-cli -- quantum-escape
 
 # Run benchmarks and folding telemetry
 cargo run -p katamoto-cli -- bench

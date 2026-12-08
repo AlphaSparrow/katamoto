@@ -602,3 +602,50 @@ fn test_cli_stwo_audit_and_tagged_hash_tapleaf() {
     assert!(vm.execute(b.as_bytes()).expect("TapLeaf hash failed in VM"));
     assert_eq!(vm.stack().last().unwrap().len(), 32);
 }
+
+#[test]
+fn test_cli_bip360_p2mr_and_bip361_quantum_escape_hatch() {
+    use katamoto_stwo::quantum_escape::{QuantumEscapeCompiler, QuantumEscapeStatement};
+
+    // 1. Grover-aware PQ preset compliance
+    assert!(FriSecurityConfig::PQ_128_ARITY4.is_post_quantum_128_compliant());
+    assert!(FriSecurityConfig::PQ_128_ARITY8.is_post_quantum_128_compliant());
+
+    // 2. BIP-361 Quantum Escape Hatch end-to-end
+    let seed_preimage = [0x42u8; 32];
+    let seed_commitment: [u8; 32] = Sha256::digest(seed_preimage).into();
+    let derivation_path_hash: [u8; 32] = Sha256::digest(b"m/86'/0'/0'/0/0").into();
+
+    let mut dest_spk = vec![0x52, 0x20];
+    dest_spk.extend_from_slice(&[0x99u8; 32]);
+
+    let stmt = QuantumEscapeStatement {
+        frozen_utxo: OutPoint::new([0xaa; 32], 0),
+        seed_commitment,
+        derivation_path_hash,
+        destination_p2mr_spk: dest_spk,
+        migration_satoshis: 99_990_000,
+    };
+
+    let (wots_sk, wots_pk) = WotsM31Commitment::keygen(&[0x77; 32], b"BIP361_ESCAPE");
+    let wots_sig = WotsM31Commitment::sign(&wots_sk, stmt.destination_auth_code());
+
+    let pkg = QuantumEscapeCompiler::compile(
+        &stmt,
+        &seed_preimage,
+        &wots_pk,
+        &wots_sig,
+        M31::new(12345),
+        M31::new(67890),
+        M31::new(42),
+    );
+
+    assert_eq!(pkg.p2mr_script_pubkey[0], 0x52);
+    for spend in &pkg.spends {
+        let mut vm = Vm::with_witness(spend.witness_items.clone());
+        assert!(vm.execute(&spend.leaf_script).expect("Escape leaf failed in VM"));
+    }
+
+    let tx = QuantumEscapeCompiler::build_migration_tx(&stmt, &pkg.spends[0]);
+    assert!(tx.validate_consensus_limits().is_ok());
+}
