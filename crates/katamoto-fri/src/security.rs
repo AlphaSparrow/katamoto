@@ -95,6 +95,29 @@ impl FriSecurityConfig {
         merkle_paths_per_query: 1,
     };
 
+    /// Post-Quantum 128-bit security with 4-to-1 folding (Grover-resistant):
+    /// Accounts for Grover's quadratic speedup on PoW grinding (`pow_bits / 2 = 16` PQ bits)
+    /// plus `56 * 2 = 112` query bits = 128 post-quantum effective bits.
+    pub const PQ_128_ARITY4: Self = Self {
+        target_security_bits: 128,
+        pow_bits: 32,
+        folding_arity: 4,
+        log_blowup: 2,
+        query_count: 56,
+        merkle_paths_per_query: 1,
+    };
+
+    /// Post-Quantum 128-bit security with 8-to-1 folding (Grover-resistant):
+    /// `32 / 2 + 56 * 2 = 128` post-quantum effective bits with 3x fewer Merkle layers.
+    pub const PQ_128_ARITY8: Self = Self {
+        target_security_bits: 128,
+        pow_bits: 32,
+        folding_arity: 8,
+        log_blowup: 2,
+        query_count: 56,
+        merkle_paths_per_query: 1,
+    };
+
     /// All available presets for enumeration in benchmarks
     pub const ALL_PRESETS: &'static [Self] = &[
         Self::SECURITY_96_ARITY2,
@@ -104,12 +127,28 @@ impl FriSecurityConfig {
         Self::SECURITY_128_ARITY4,
         Self::SECURITY_128_ARITY8,
         Self::SECURITY_128_ARITY16,
+        Self::PQ_128_ARITY4,
+        Self::PQ_128_ARITY8,
     ];
 
     /// Compute effective security bits from soundness analysis:
     ///   effective_bits = pow_bits + query_count * log2(blowup)
     pub fn effective_security_bits(&self) -> u32 {
         self.pow_bits + self.query_count * self.log_blowup
+    }
+
+    /// Compute post-quantum effective security bits under Grover's algorithm:
+    /// - PoW grinding security is halved (`pow_bits / 2`) due to Grover's $\sqrt{N}$ search
+    /// - SHA-256 preimage security is capped at 128 bits post-quantum
+    pub fn post_quantum_effective_bits(&self) -> u32 {
+        let pq_pow = self.pow_bits / 2;
+        let query_bits = self.query_count * self.log_blowup;
+        (pq_pow + query_bits).min(128)
+    }
+
+    /// Returns `true` iff this preset maintains >= 128 bits of post-quantum security under Grover.
+    pub fn is_post_quantum_128_compliant(&self) -> bool {
+        self.post_quantum_effective_bits() >= 128
     }
 
     /// Estimates total Merkle layers traversed for the entire FRI protocol.
@@ -290,6 +329,40 @@ impl ListDecodingCalculator {
         } else {
             (effective_target - query_bits).ceil() as u32
         }
+    }
+
+    /// Calculates post-quantum soundness bits accounting for Grover's quadratic speedup on PoW
+    /// (`pow_bits / 2.0`) and SHA-256's 128-bit post-quantum preimage bound.
+    pub fn calculate_post_quantum_soundness_bits(
+        query_count: u32,
+        log_blowup: u32,
+        pow_bits: u32,
+        log_domain_size: u32,
+        regime: ProximityRegime,
+    ) -> f64 {
+        let query_bits = (query_count as f64) * Self::bits_per_query(log_blowup, regime);
+        let pq_pow_bits = (pow_bits as f64) / 2.0;
+        let field_capacity = (124.0 - (log_domain_size as f64)).min(128.0);
+        (pq_pow_bits + query_bits).min(field_capacity).max(0.0)
+    }
+
+    /// Calculates minimal FRI query count needed to achieve `target_pq_bits` against a Grover adversary.
+    pub fn calculate_min_queries_post_quantum(
+        target_pq_bits: u32,
+        pow_bits: u32,
+        log_blowup: u32,
+        log_domain_size: u32,
+        regime: ProximityRegime,
+    ) -> u32 {
+        let field_capacity = (124.0 - (log_domain_size as f64)).min(128.0);
+        let effective_target = (target_pq_bits as f64).min(field_capacity);
+        let pq_pow_bits = (pow_bits as f64) / 2.0;
+        let remaining = (effective_target - pq_pow_bits).max(0.0);
+        let bpq = Self::bits_per_query(log_blowup, regime);
+        if bpq <= 0.0 {
+            return 0;
+        }
+        (remaining / bpq).ceil() as u32
     }
 
     /// Derives an exhaustive soundness derivation report across all 3 proximity regimes
@@ -815,5 +888,33 @@ mod tests {
         assert!(table.contains("Circle FRI Soundness Derivation"));
         assert!(table.contains("Unique Decoding"));
         assert!(table.contains("Johnson Bound"));
+    }
+
+    #[test]
+    fn test_grover_post_quantum_soundness_presets_and_bounds() {
+        // Classical 128-bit preset with 24 PoW bits + 52*2 = 128 classical bits,
+        // drops to 12 + 104 = 116 bits under Grover's quadratic speedup on PoW!
+        assert_eq!(FriSecurityConfig::SECURITY_128_ARITY4.effective_security_bits(), 128);
+        assert_eq!(FriSecurityConfig::SECURITY_128_ARITY4.post_quantum_effective_bits(), 116);
+        assert!(!FriSecurityConfig::SECURITY_128_ARITY4.is_post_quantum_128_compliant());
+
+        // PQ_128_ARITY4 and PQ_128_ARITY8 maintain >= 128 PQ bits even after Grover halving PoW
+        assert_eq!(FriSecurityConfig::PQ_128_ARITY4.post_quantum_effective_bits(), 128);
+        assert!(FriSecurityConfig::PQ_128_ARITY4.is_post_quantum_128_compliant());
+        assert_eq!(FriSecurityConfig::PQ_128_ARITY8.post_quantum_effective_bits(), 128);
+        assert!(FriSecurityConfig::PQ_128_ARITY8.is_post_quantum_128_compliant());
+
+        // Post-quantum query requirement must be strictly >= classical query requirement for non-zero PoW
+        let classical_q = ListDecodingCalculator::calculate_min_queries(
+            110, 24, 2, 12, ProximityRegime::ListDecodingCapacity,
+        );
+        let pq_q = ListDecodingCalculator::calculate_min_queries_post_quantum(
+            110, 24, 2, 12, ProximityRegime::ListDecodingCapacity,
+        );
+        assert!(pq_q > classical_q);
+        let pq_bits = ListDecodingCalculator::calculate_post_quantum_soundness_bits(
+            pq_q, 2, 24, 12, ProximityRegime::ListDecodingCapacity,
+        );
+        assert!(pq_bits >= 110.0);
     }
 }
