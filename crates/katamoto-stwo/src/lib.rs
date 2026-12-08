@@ -2,6 +2,7 @@ pub mod channel;
 pub mod compiler;
 pub mod header_verifier;
 pub mod proof;
+pub mod quantum_escape;
 pub mod recursive_verifier;
 pub mod riscv;
 
@@ -17,6 +18,7 @@ pub use compiler::{
     StwoTapTreeCompiler, StwoTapTreeSpendPackage, StwoTelemetry, VerificationBackend,
 };
 pub use proof::{StwoFriProof, StwoFriQuery, StwoOodEvaluations, StwoProof, StwoProofError};
+pub use quantum_escape::{QuantumEscapeCompiler, QuantumEscapePackage, QuantumEscapeStatement};
 pub use recursive_verifier::{
     AggregatedRecursiveProof, CanonicalRecursiveProof, CanonicalRecursiveTapTree,
     CompressedCanonicalTapTree, RecursiveDisputeCompiler, RecursiveVerifierConfig,
