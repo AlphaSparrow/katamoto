@@ -16,6 +16,24 @@ pub struct PactVault {
     pub vault_satoshis: u64,
 }
 
+/// Canonical BIP-341 provably unspendable Nothing-Up-My-Sleeve (NUMS) internal key
+pub const BIP341_NUMS_POINT: [u8; 32] = [
+    0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54,
+    0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,
+    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5,
+    0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,
+];
+
+/// Pure Post-Quantum BIP-360 Pay-to-Merkle-Root (P2MR) Vault Spend Package
+/// Eliminates the classical Schnorr leaf and internal key-path entirely.
+#[derive(Debug, Clone)]
+pub struct PactP2mrVaultSpend {
+    pub script_recovery: Vec<u8>,
+    pub merkle_root: [u8; 32],
+    pub p2mr_script_pubkey: Vec<u8>,
+    pub p2mr_control_block: Vec<u8>,
+}
+
 /// Spend packages for the two PACT spending paths with BIP-341 Taproot control blocks
 #[derive(Debug, Clone)]
 pub struct PactVaultSpends {
@@ -146,8 +164,8 @@ impl PactVault {
         // 2. BIP-341 TapTree Root
         let vault_tree_root = Self::compute_branch_hash(leaf_hash_classical, leaf_hash_recovery);
 
-        // 3. Unspendable internal NUMS key (H point on secp256k1)
-        let internal_nums_key = [0x02u8; 32];
+        // 3. Unspendable internal NUMS key (canonical BIP-341 H point on secp256k1)
+        let internal_nums_key = BIP341_NUMS_POINT;
 
         // 4. BIP-341 TapTweak to compute public commitment key
         let mut tweak_data = [0u8; 64];
@@ -183,6 +201,36 @@ impl PactVault {
             vault_script_pubkey,
             ctrl_classical,
             ctrl_recovery,
+        }
+    }
+
+    /// Compiles a pure Post-Quantum BIP-360 Pay-to-Merkle-Root (P2MR, witness v2) vault
+    /// with zero Schnorr/ECDSA key-path or classical script leaves.
+    pub fn compile_p2mr_vault(&self, auth_code: u32) -> PactP2mrVaultSpend {
+        let mut b_recov = ScriptBuilder::new();
+        Self::emit_quantum_recovery_leaf(
+            &mut b_recov,
+            &self.wots_recovery_pk,
+            &self.quantum_recovery_hash,
+            auth_code,
+        );
+        let script_recovery = b_recov.to_bytes();
+        let merkle_root = Self::compute_leaf_hash(&script_recovery);
+
+        // BIP-360 P2MR scriptPubKey: OP_2 (0x52) PUSH32 (0x20) <32B merkle_root>
+        let mut p2mr_script_pubkey = Vec::with_capacity(34);
+        p2mr_script_pubkey.push(0x52);
+        p2mr_script_pubkey.push(0x20);
+        p2mr_script_pubkey.extend_from_slice(&merkle_root);
+
+        // Compact P2MR control block (1B leaf version, no 32B internal key)
+        let p2mr_control_block = vec![Self::TAPSCRIPT_LEAF_VERSION];
+
+        PactP2mrVaultSpend {
+            script_recovery,
+            merkle_root,
+            p2mr_script_pubkey,
+            p2mr_control_block,
         }
     }
 
@@ -318,5 +366,18 @@ mod tests {
 
         let cancel_tx = vault.build_cancel_unvault_tx(vault_outpoint, cold_storage, vec![]);
         assert!(cancel_tx.validate_consensus_limits().is_ok());
+
+        // 4. Pure Post-Quantum BIP-360 P2MR Vault Spend (zero key-path / zero Schnorr)
+        let p2mr = vault.compile_p2mr_vault(auth_code);
+        assert_eq!(p2mr.p2mr_script_pubkey.len(), 34);
+        assert_eq!(p2mr.p2mr_script_pubkey[0], 0x52); // OP_2 witness v2
+        assert_eq!(p2mr.p2mr_script_pubkey[1], 0x20); // PUSH32
+        assert_eq!(&p2mr.p2mr_script_pubkey[2..], &p2mr.merkle_root);
+        assert_eq!(p2mr.p2mr_control_block, vec![0xc0]); // 32B smaller than BIP-341 control block
+        assert_eq!(spends.internal_nums_key, BIP341_NUMS_POINT);
+
+        let wit_p2mr = PactVault::create_recovery_witness(&recovery_secret, &auth_sig);
+        let mut vm_p2mr = Vm::with_witness(wit_p2mr);
+        assert!(vm_p2mr.execute(&p2mr.script_recovery).expect("P2MR recovery spend failed"));
     }
 }

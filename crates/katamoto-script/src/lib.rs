@@ -9,7 +9,7 @@ pub mod vm;
 
 pub use bitwise::{BitwiseLookupTable, BitwiseScript};
 pub use tagged_hash::{TaggedHashScript, TaprootTweakScript};
-pub use vault::{PactVault, PactVaultSpends};
+pub use vault::{PactP2mrVaultSpend, PactVault, PactVaultSpends, BIP341_NUMS_POINT};
 
 pub use builder::{
     decode_num, emit_verify_packed_hints, encode_num, pack_m31_hints, OptimizationReport,

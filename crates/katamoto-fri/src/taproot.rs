@@ -2,6 +2,27 @@ use sha2::{Digest, Sha256};
 
 pub const TAPSCRIPT_LEAF_VERSION: u8 = 0xc0;
 
+/// Canonical BIP-341 provably unspendable Nothing-Up-My-Sleeve (NUMS) internal key:
+/// `H = lift_x(0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0)`
+/// derived from SHA-256 of the uncompressed secp256k1 generator point `G`.
+pub const BIP341_NUMS_POINT: [u8; 32] = [
+    0x50, 0x92, 0x9b, 0x74, 0xc1, 0xa0, 0x49, 0x54,
+    0xb7, 0x8b, 0x4b, 0x60, 0x35, 0xe9, 0x7a, 0x5e,
+    0x07, 0x8a, 0x5a, 0x0f, 0x28, 0xec, 0x96, 0xd5,
+    0x47, 0xbf, 0xee, 0x9a, 0xce, 0x80, 0x3a, 0xc0,
+];
+
+/// Output commitment mode determining whether the key-path is vulnerable to Shor's algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaprootSpendMode {
+    /// Standard BIP-341 Taproot with a spendable internal pubkey (quantum-vulnerable via Shor's algorithm)
+    Bip341KeyPath { internal_key: [u8; 32] },
+    /// BIP-341 Taproot with `BIP341_NUMS_POINT` burned internal key (disables key-path spend)
+    Bip341NumsBurn,
+    /// BIP-360 Pay-to-Merkle-Root (P2MR, witness v2): strips the internal key & key-path entirely
+    Bip360P2mr,
+}
+
 /// Standard BIP-340 / BIP-341 Tagged Hash:
 /// TaggedHash(tag, msg) = SHA256(SHA256(tag) || SHA256(tag) || msg)
 pub fn tagged_hash(tag: &str, data: &[u8]) -> [u8; 32] {
@@ -148,6 +169,41 @@ impl TapTree {
         data[0..32].copy_from_slice(internal_key);
         data[32..64].copy_from_slice(&root);
         tagged_hash("TapTweak", &data)
+    }
+
+    /// Generates a BIP-360 Pay-to-Merkle-Root (P2MR, witness v2) scriptPubKey:
+    /// `OP_2 (0x52) PUSH32 (0x20) <32-byte tap_tree_root>`
+    ///
+    /// Strips out the quantum-vulnerable Taproot internal pubkey and key-path spend completely.
+    pub fn p2mr_script_pubkey(&self) -> Vec<u8> {
+        let mut spk = Vec::with_capacity(34);
+        spk.push(0x52); // OP_2 (witness v2)
+        spk.push(0x20); // PUSH32
+        spk.extend_from_slice(&self.root());
+        spk
+    }
+
+    /// Generates a compact BIP-360 P2MR control block: `leaf_version (1B) || sibling_hashes...`
+    /// Saves 32 bytes per spend by omitting the internal key entirely.
+    pub fn p2mr_control_block(&self, leaf_index: usize) -> Vec<u8> {
+        let full = self.control_block(leaf_index, &BIP341_NUMS_POINT);
+        let mut compact = Vec::with_capacity(full.len() - 32);
+        compact.push(full[0]);
+        compact.extend_from_slice(&full[33..]);
+        compact
+    }
+
+    /// Generates a BIP-341 control block using the provably unspendable `BIP341_NUMS_POINT`.
+    pub fn nums_control_block(&self, leaf_index: usize) -> Vec<u8> {
+        self.control_block(leaf_index, &BIP341_NUMS_POINT)
+    }
+
+    /// Returns `true` iff the spend mode eliminates quantum-vulnerable key-path spends.
+    pub fn is_quantum_safe_mode(mode: &TaprootSpendMode) -> bool {
+        matches!(
+            mode,
+            TaprootSpendMode::Bip341NumsBurn | TaprootSpendMode::Bip360P2mr
+        )
     }
 }
 

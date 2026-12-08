@@ -30,7 +30,10 @@ pub use security::{
     ProofSizeBudgetOptimizer, ProximityRegime, QueryDomainSampler, SettlementEstimate,
     SoundnessDerivationReport,
 };
-pub use taproot::{tagged_hash, TapLeaf, TapTree, TaprootStarkSpend, TAPSCRIPT_LEAF_VERSION};
+pub use taproot::{
+    tagged_hash, TapLeaf, TapTree, TaprootSpendMode, TaprootStarkSpend, BIP341_NUMS_POINT,
+    TAPSCRIPT_LEAF_VERSION,
+};
 pub use tradeoffs::{FriTradeoffMatrix, L1SettlementCostModel, TradeoffPoint};
 pub use transcript::{Transcript, TranscriptScript, TRANSCRIPT_INIT_SEED};
 
@@ -863,5 +866,34 @@ mod tests {
         let bad_sel_wit = QuaternaryMerkleScript::create_witness(&bad_sel_proof);
         let mut bad_sel_vm = Vm::with_witness(bad_sel_wit);
         assert!(bad_sel_vm.execute(builder.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn test_bip360_p2mr_and_bip341_nums_quantum_safety() {
+        let tree = TapTree::new(vec![
+            TapLeaf::new("leaf_0", vec![0x51]),
+            TapLeaf::new("leaf_1", vec![0x52]),
+        ]);
+
+        // 1. BIP-360 P2MR scriptPubKey: OP_2 PUSH32 <merkle_root>
+        let p2mr_spk = tree.p2mr_script_pubkey();
+        assert_eq!(p2mr_spk.len(), 34);
+        assert_eq!(p2mr_spk[0], 0x52);
+        assert_eq!(p2mr_spk[1], 0x20);
+        assert_eq!(&p2mr_spk[2..], &tree.root());
+
+        // 2. P2MR control block saves 32 bytes vs BIP-341 NUMS control block
+        let nums_ctrl = tree.nums_control_block(0);
+        let p2mr_ctrl = tree.p2mr_control_block(0);
+        assert_eq!(nums_ctrl.len(), 65);
+        assert_eq!(p2mr_ctrl.len(), 33);
+        assert_eq!(&nums_ctrl[1..33], &BIP341_NUMS_POINT);
+
+        // 3. Quantum safety classification
+        assert!(!TapTree::is_quantum_safe_mode(&TaprootSpendMode::Bip341KeyPath {
+            internal_key: [0x11; 32],
+        }));
+        assert!(TapTree::is_quantum_safe_mode(&TaprootSpendMode::Bip341NumsBurn));
+        assert!(TapTree::is_quantum_safe_mode(&TaprootSpendMode::Bip360P2mr));
     }
 }
